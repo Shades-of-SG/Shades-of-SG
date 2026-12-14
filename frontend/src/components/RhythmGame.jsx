@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ArrowLeft, Maximize2, Pause, Play, RotateCcw, SlidersHorizontal } from 'lucide-react'
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { DIFFICULTIES, loadBeatmap } from '../game/beatmapLoader'
-import { getHoldRenderGeometry } from '../game/rhythmRenderer'
+import { getHitLineY, getHoldRenderGeometry, getNoteY, HOLOBOX_MEDIA_QUERY } from '../game/rhythmRenderer'
 import { createResult, storeResult } from '../game/results'
 import { fetchSongDetails } from '../game/songDetailsApi'
 import { useAuth } from '../context/AuthContext'
@@ -19,8 +19,55 @@ const LANES = [
   { key: 'j', label: 'J', color: '#a855f7' },
   { key: 'k', label: 'K', color: '#38bdf8' },
 ]
-const HIT_LINE_RATIO = 0.84
 const BACKGROUND_MODE_KEY = 'rhythmBackgroundMode'
+
+function readHoloboxPortrait() {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false
+  return Boolean(window.matchMedia(HOLOBOX_MEDIA_QUERY)?.matches)
+}
+
+function drawRoundedRect(context, x, y, width, height, radius, { fill, stroke } = {}) {
+  const safeRadius = Math.max(0, Math.min(radius, width / 2, height / 2))
+  if (context.beginPath && context.moveTo && context.quadraticCurveTo && context.closePath) {
+    context.beginPath()
+    context.moveTo(x + safeRadius, y)
+    context.lineTo(x + width - safeRadius, y)
+    context.quadraticCurveTo(x + width, y, x + width, y + safeRadius)
+    context.lineTo(x + width, y + height - safeRadius)
+    context.quadraticCurveTo(x + width, y + height, x + width - safeRadius, y + height)
+    context.lineTo(x + safeRadius, y + height)
+    context.quadraticCurveTo(x, y + height, x, y + height - safeRadius)
+    context.lineTo(x, y + safeRadius)
+    context.quadraticCurveTo(x, y, x + safeRadius, y)
+    context.closePath()
+    if (fill) {
+      context.fillStyle = fill
+      context.fill()
+    }
+    if (stroke) {
+      context.strokeStyle = stroke
+      context.stroke()
+    }
+    return
+  }
+  if (fill) {
+    context.fillStyle = fill
+    context.fillRect(x, y, width, height)
+  }
+  if (stroke) {
+    context.strokeStyle = stroke
+    context.strokeRect(x, y, width, height)
+  }
+}
+
+function drawUpChevron(context, cx, cy, size) {
+  if (!context.beginPath || !context.moveTo || !context.lineTo || !context.stroke) return
+  context.beginPath()
+  context.moveTo(cx - size, cy + size * 0.45)
+  context.lineTo(cx, cy - size * 0.45)
+  context.lineTo(cx + size, cy + size * 0.45)
+  context.stroke()
+}
 
 function resizeCanvas(canvas) {
   const parent = canvas.parentElement
@@ -36,31 +83,95 @@ function resizeCanvas(canvas) {
   return { context, height, width }
 }
 
-function drawGame(canvas, notes, songTimeMs, difficulty, pressedLanes, noteSpeed = 1) {
+function drawGame(canvas, notes, songTimeMs, difficulty, pressedLanes, noteSpeed = 1, options = {}) {
   if (!canvas) return
+  const { direction = 'down', showKeyLabels = true } = options
   const { context, height, width } = resizeCanvas(canvas)
   const laneWidth = width / 4
-  const hitLineY = height * HIT_LINE_RATIO
+  const hitLineY = getHitLineY(height, direction)
   context.clearRect(0, 0, width, height)
   context.fillStyle = 'rgba(5, 4, 18, 0.8)'
   context.fillRect(0, 0, width, height)
 
-  LANES.forEach((lane, index) => {
-    const x = index * laneWidth
-    context.fillStyle = pressedLanes.has(index) ? `${lane.color}2c` : index % 2 ? 'rgba(20,12,35,.48)' : 'rgba(7,8,24,.48)'
-    context.fillRect(x, 0, laneWidth, height)
-    context.strokeStyle = 'rgba(255,255,255,.14)'
-    context.strokeRect(x, 0, laneWidth, height)
-    context.fillStyle = pressedLanes.has(index) ? lane.color : 'rgba(255,255,255,.14)'
-    context.shadowBlur = pressedLanes.has(index) ? 22 : 0
-    context.shadowColor = lane.color
-    context.fillRect(x + 9, hitLineY - 8, laneWidth - 18, 58)
-    context.shadowBlur = 0
-    context.fillStyle = '#fff'
-    context.font = '900 24px Inter, sans-serif'
-    context.textAlign = 'center'
-    context.fillText(lane.label, x + laneWidth / 2, hitLineY + 29)
-  })
+  const receptorHeight = Math.round(Math.max(50, Math.min(72, height * 0.068)))
+  const bandTop = hitLineY - receptorHeight / 2
+
+  if (!showKeyLabels) {
+    LANES.forEach((lane, index) => {
+      const x = index * laneWidth
+      const isPressed = pressedLanes.has(index)
+      context.fillStyle = isPressed ? `${lane.color}24` : index % 2 ? 'rgba(20,12,35,.48)' : 'rgba(7,8,24,.48)'
+      context.fillRect(x, 0, laneWidth, height)
+      if (isPressed) {
+        const beamHeight = height * 0.36
+        const beam = context.createLinearGradient(0, hitLineY, 0, hitLineY + beamHeight)
+        beam.addColorStop(0, `${lane.color}48`)
+        beam.addColorStop(1, `${lane.color}00`)
+        context.fillStyle = beam
+        context.fillRect(x, hitLineY, laneWidth, beamHeight)
+      }
+      context.strokeStyle = 'rgba(255,255,255,.14)'
+      context.lineWidth = 1
+      context.strokeRect(x, 0, laneWidth, height)
+    })
+
+    context.fillStyle = 'rgba(255, 255, 255, 0.045)'
+    context.fillRect(0, bandTop, width, receptorHeight)
+    context.fillStyle = 'rgba(196, 181, 253, 0.28)'
+    context.fillRect(0, bandTop, width, 1)
+    context.fillRect(0, bandTop + receptorHeight - 1, width, 1)
+    context.fillStyle = 'rgba(255, 255, 255, 0.52)'
+    context.fillRect(0, hitLineY - 1, width, 2)
+
+    LANES.forEach((lane, index) => {
+      const x = index * laneWidth
+      const isPressed = pressedLanes.has(index)
+      const padX = x + laneWidth * 0.08
+      const padWidth = laneWidth * 0.84
+      const padY = bandTop + 5
+      const padHeight = receptorHeight - 10
+
+      context.lineWidth = 2.5
+      context.shadowBlur = isPressed ? 24 : 0
+      context.shadowColor = lane.color
+      drawRoundedRect(context, padX, padY, padWidth, padHeight, 12, {
+        fill: isPressed ? `${lane.color}e6` : 'rgba(10, 10, 26, 0.78)',
+        stroke: isPressed ? '#ffffff' : `${lane.color}c8`,
+      })
+      context.shadowBlur = 0
+
+      const slotX = x + laneWidth * 0.14
+      const slotWidth = laneWidth * 0.72
+      const slotHeight = 14
+      context.lineWidth = 1.5
+      drawRoundedRect(context, slotX, hitLineY - slotHeight / 2, slotWidth, slotHeight, 7, {
+        fill: isPressed ? 'rgba(255, 255, 255, 0.92)' : `${lane.color}38`,
+        stroke: isPressed ? '#ffffff' : `${lane.color}aa`,
+      })
+
+      context.strokeStyle = isPressed ? '#ffffff' : `${lane.color}99`
+      context.lineWidth = 2
+      drawUpChevron(context, x + laneWidth / 2, bandTop + receptorHeight + 14, Math.min(10, laneWidth * 0.08))
+    })
+  } else {
+    LANES.forEach((lane, index) => {
+      const x = index * laneWidth
+      context.fillStyle = pressedLanes.has(index) ? `${lane.color}2c` : index % 2 ? 'rgba(20,12,35,.48)' : 'rgba(7,8,24,.48)'
+      context.fillRect(x, 0, laneWidth, height)
+      context.strokeStyle = 'rgba(255,255,255,.14)'
+      context.lineWidth = 1
+      context.strokeRect(x, 0, laneWidth, height)
+      context.fillStyle = pressedLanes.has(index) ? lane.color : 'rgba(255,255,255,.14)'
+      context.shadowBlur = pressedLanes.has(index) ? 22 : 0
+      context.shadowColor = lane.color
+      context.fillRect(x + 9, hitLineY - 8, laneWidth - 18, 58)
+      context.shadowBlur = 0
+      context.fillStyle = '#fff'
+      context.font = '900 24px Inter, sans-serif'
+      context.textAlign = 'center'
+      context.fillText(lane.label, x + laneWidth / 2, hitLineY + 29)
+    })
+  }
 
   for (const note of notes) {
     if (!['pending', 'holding'].includes(note.status)) continue
@@ -69,26 +180,27 @@ function drawGame(canvas, notes, songTimeMs, difficulty, pressedLanes, noteSpeed
     const lane = LANES[note.lane]
     const x = note.lane * laneWidth + laneWidth * 0.1
     const noteWidth = laneWidth * 0.8
-    let headY = progress * hitLineY
+    let headY = getNoteY(progress, hitLineY, height, direction)
     if (note.type === 'hold') {
-      const geometry = getHoldRenderGeometry(note, songTimeMs, difficulty, noteSpeed, hitLineY)
+      const geometry = getHoldRenderGeometry(note, songTimeMs, difficulty, noteSpeed, hitLineY, {
+        canvasHeight: height,
+        direction,
+      })
       headY = geometry.headY
       context.fillStyle = `${lane.color}72`
       context.fillRect(x + noteWidth * 0.22, geometry.top, noteWidth * 0.56, geometry.bodyHeight)
       context.strokeStyle = `${lane.color}dd`
       context.lineWidth = 2
       context.strokeRect(x + noteWidth * 0.22, geometry.top, noteWidth * 0.56, geometry.bodyHeight)
-      context.fillStyle = lane.color
-      context.fillRect(x, geometry.tailY - 7, noteWidth, 14)
+      drawRoundedRect(context, x, geometry.tailY - 7, noteWidth, 14, 5, { fill: lane.color })
     }
     const gradient = context.createLinearGradient(x, headY, x + noteWidth, headY)
     gradient.addColorStop(0, '#fff')
     gradient.addColorStop(0.2, lane.color)
     gradient.addColorStop(1, lane.color)
-    context.fillStyle = gradient
     context.shadowBlur = note.status === 'holding' ? 30 : 18
     context.shadowColor = lane.color
-    context.fillRect(x, headY - 11, noteWidth, 22)
+    drawRoundedRect(context, x, headY - 11, noteWidth, 22, 6, { fill: gradient })
     context.shadowBlur = 0
   }
 }
@@ -131,6 +243,30 @@ export default function RhythmGame() {
   const [savedPreviewOffsetMs, setSavedPreviewOffsetMs] = useState(0)
   const [previewMessage, setPreviewMessage] = useState('')
   const [previewBusy, setPreviewBusy] = useState(false)
+  const [isHoloboxPortrait, setIsHoloboxPortrait] = useState(readHoloboxPortrait)
+
+  const renderOptions = useMemo(() => ({
+    direction: isHoloboxPortrait ? 'up' : 'down',
+    showKeyLabels: !isHoloboxPortrait,
+  }), [isHoloboxPortrait])
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return undefined
+    const mediaQuery = window.matchMedia(HOLOBOX_MEDIA_QUERY)
+    if (!mediaQuery) return undefined
+
+    const handleChange = (event) => {
+      setIsHoloboxPortrait(Boolean(event.matches))
+    }
+
+    if (typeof mediaQuery.addEventListener === 'function') {
+      mediaQuery.addEventListener('change', handleChange)
+      return () => mediaQuery.removeEventListener('change', handleChange)
+    }
+
+    mediaQuery.addListener?.(handleChange)
+    return () => mediaQuery.removeListener?.(handleChange)
+  }, [])
 
   useEffect(() => {
     const canvas = canvasRef.current
@@ -141,10 +277,11 @@ export default function RhythmGame() {
       const pressedLanes = new Set([...pressedKeysRef.current].map((key) => (
         typeof key === 'number' ? key : LANES.findIndex((lane) => lane.key === key)
       )))
-      drawGame(canvas, notesRef.current, songTimeRef.current, difficulty, pressedLanes, noteSpeed)
+      drawGame(canvas, notesRef.current, songTimeRef.current, difficulty, pressedLanes, noteSpeed, renderOptions)
     }
     const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(redraw)
 
+    redraw()
     observer?.observe(stage)
     window.addEventListener('resize', redraw)
     document.addEventListener('fullscreenchange', redraw)
@@ -153,7 +290,7 @@ export default function RhythmGame() {
       window.removeEventListener('resize', redraw)
       document.removeEventListener('fullscreenchange', redraw)
     }
-  }, [difficulty, noteSpeed])
+  }, [difficulty, noteSpeed, renderOptions])
 
   const totalNotes = beatmap?.notes.length || 0
   const accuracy = calculateWeightedAccuracy(stats.earnedAccuracyPoints, stats.maximumAccuracyPoints)
@@ -190,8 +327,8 @@ export default function RhythmGame() {
     setCountdown(null)
     setJudgement('READY')
     setPhase('ready')
-    drawGame(canvasRef.current, freshNotes, 0, difficulty, pressedKeysRef.current, noteSpeed)
-  }, [difficulty, noteSpeed, syncStats])
+    drawGame(canvasRef.current, freshNotes, 0, difficulty, pressedKeysRef.current, noteSpeed, renderOptions)
+  }, [difficulty, noteSpeed, renderOptions, syncStats])
 
   useEffect(() => {
     const controller = new AbortController()
@@ -323,7 +460,7 @@ export default function RhythmGame() {
       }
       if (changed) setSongTimeMs(now)
       else setSongTimeMs(now)
-      drawGame(canvasRef.current, notesRef.current, now, difficulty, new Set([...pressedKeysRef.current].map((key) => typeof key === 'number' ? key : LANES.findIndex((lane) => lane.key === key))), noteSpeed)
+      drawGame(canvasRef.current, notesRef.current, now, difficulty, new Set([...pressedKeysRef.current].map((key) => typeof key === 'number' ? key : LANES.findIndex((lane) => lane.key === key))), noteSpeed, renderOptions)
       if (videoRef.current && Math.abs(videoRef.current.currentTime - audioRef.current.currentTime) > 0.2) {
         videoRef.current.currentTime = audioRef.current.currentTime
       }
@@ -331,7 +468,7 @@ export default function RhythmGame() {
     }
     animationRef.current = requestAnimationFrame(tick)
     return () => cancelAnimationFrame(animationRef.current)
-  }, [beatmap?.offsetMs, difficulty, finishGame, noteSpeed, phase, preview, previewOffsetMs, showJudgement, syncStats, updateNote])
+  }, [beatmap?.offsetMs, difficulty, finishGame, noteSpeed, phase, preview, previewOffsetMs, renderOptions, showJudgement, syncStats, updateNote])
 
   const pauseGame = useCallback(() => {
     if (phase !== 'playing') return
@@ -413,7 +550,10 @@ export default function RhythmGame() {
 
   useEffect(() => () => { cancelAnimationFrame(animationRef.current); timersRef.current.forEach(clearTimeout); clearTimeout(judgementTimerRef.current) }, [])
 
-  const details = useMemo(() => `${beatmap?.generationSource || '—'} map · ${totalNotes} notes · D F J K`, [beatmap, totalNotes])
+  const details = useMemo(
+    () => `${beatmap?.generationSource || '—'} map · ${totalNotes} notes · ${isHoloboxPortrait ? 'Touch lanes' : 'D F J K'}`,
+    [beatmap, isHoloboxPortrait, totalNotes],
+  )
 
   useEffect(() => {
     if (audioRef.current) audioRef.current.volume = Math.max(0, Math.min(1, volume))
@@ -481,9 +621,9 @@ export default function RhythmGame() {
           </aside>
           <div className="board-column">
             <section className="canvas-stage" aria-label="Four rhythm lanes">
-              <canvas aria-label="Falling tap and hold notes" ref={canvasRef} />
+              <canvas aria-label={isHoloboxPortrait ? 'Rising tap and hold notes' : 'Falling tap and hold notes'} ref={canvasRef} />
               {judgement && phase === 'playing' && <p className={`judgement judgement-${judgement.toLowerCase().replaceAll(' ', '-')}`}>{judgement}</p>}
-              <div className="touch-lanes" aria-label="Touch lane controls">{LANES.map((lane, index) => <button aria-label={`Lane ${index + 1}, ${lane.label}`} key={lane.key} onPointerCancel={() => releaseLane(index)} onPointerDown={(event) => { event.preventDefault(); event.currentTarget.setPointerCapture?.(event.pointerId); pressLane(index) }} onPointerUp={(event) => { event.preventDefault(); releaseLane(index) }} type="button" />)}</div>
+              <div className="touch-lanes" aria-label="Touch lane controls">{LANES.map((lane, index) => <button aria-label={isHoloboxPortrait ? `Lane ${index + 1}` : `Lane ${index + 1}, ${lane.label}`} key={lane.key} onPointerCancel={() => releaseLane(index)} onPointerDown={(event) => { event.preventDefault(); event.currentTarget.setPointerCapture?.(event.pointerId); pressLane(index) }} onPointerUp={(event) => { event.preventDefault(); releaseLane(index) }} type="button" />)}</div>
             </section>
           </div>
           <aside className="side-panel settings-panel" aria-label="Game controls">
@@ -503,14 +643,14 @@ export default function RhythmGame() {
               {!song?.videoUrl && loadingState !== 'loading' ? <small>Music video unavailable for this song.</small> : null}
             </fieldset>
             <button className="settings-toggle" onClick={() => setDetailsOpen((open) => !open)} type="button"><SlidersHorizontal aria-hidden="true" /> {detailsOpen ? 'Hide details' : 'Show details'}</button>
-            {detailsOpen && <div className="settings-details"><span>{details}</span><label>Note speed <output>{noteSpeed.toFixed(2)}x</output><input aria-label="Visual note speed" max="1.5" min="0.75" onChange={(event) => { const value = Number(event.target.value); setNoteSpeed(value); localStorage.setItem('rhythmNoteSpeed', value) }} step="0.05" type="range" value={noteSpeed} /></label><label>Volume <output>{Math.round(volume * 100)}%</output><input aria-label="Game volume" max="1" min="0" onChange={(event) => { const value = Number(event.target.value); setVolume(value); localStorage.setItem('rhythmVolume', value) }} step="0.05" type="range" value={volume} /></label><span>Space / Esc pauses · R restarts</span></div>}
+            {detailsOpen && <div className="settings-details"><span>{details}</span><label>Note speed <output>{noteSpeed.toFixed(2)}x</output><input aria-label="Visual note speed" max="1.5" min="0.75" onChange={(event) => { const value = Number(event.target.value); setNoteSpeed(value); localStorage.setItem('rhythmNoteSpeed', value) }} step="0.05" type="range" value={noteSpeed} /></label><label>Volume <output>{Math.round(volume * 100)}%</output><input aria-label="Game volume" max="1" min="0" onChange={(event) => { const value = Number(event.target.value); setVolume(value); localStorage.setItem('rhythmVolume', value) }} step="0.05" type="range" value={volume} /></label>{!isHoloboxPortrait ? <span>Space / Esc pauses · R restarts</span> : null}</div>}
             {preview && <div className="preview-calibration" aria-label="Draft beatmap controls"><strong>Draft Preview</strong><p>Adjust timing if notes appear slightly early or late during preview.</p><label>Timing offset <output>{previewOffsetMs}ms</output><input aria-label="Draft preview timing offset" disabled={beatmap?.status !== 'DRAFT' || previewBusy} max="500" min="-500" onChange={(event) => setPreviewOffsetMs(Number(event.target.value))} step="5" type="range" value={previewOffsetMs} /></label><div><button disabled={beatmap?.status !== 'DRAFT' || previewBusy || previewOffsetMs === savedPreviewOffsetMs} onClick={savePreviewOffset} type="button">Save Offset</button><button disabled={beatmap?.status !== 'DRAFT' || previewBusy} onClick={publishPreview} type="button">Publish</button></div>{previewMessage && <span role="status">{previewMessage}</span>}</div>}
           </aside>
         </div>
         {error && <p className="game-message" role="alert">{error}</p>}
-        {phase === 'ready' && <section className="pregame-overlay"><p className="eyebrow">{loadingState === 'loading' ? 'Loading stored chart' : loadingState === 'error' ? 'Chart unavailable' : preview ? 'Draft Preview' : 'Ready'}</p><h1>{song?.title || 'Rhythm game'}</h1><span>{difficulty.toUpperCase()}</span><button className="overlay-start-button" disabled={loadingState !== 'ready'} onClick={startCountdown} type="button"><Play aria-hidden="true" /> Start</button></section>}
+        {phase === 'ready' && <section className="pregame-overlay"><p className="eyebrow">{loadingState === 'loading' ? 'Loading stored chart' : loadingState === 'error' ? 'Chart unavailable' : preview ? 'Draft Preview' : 'Ready'}</p><h1>{song?.title || 'Rhythm game'}</h1><span>{difficulty.toUpperCase()}</span>{isHoloboxPortrait && loadingState === 'ready' ? <p className="rhythm-holobox-hint">Tap each lane as notes rise into the top target bar.</p> : null}<button className="overlay-start-button" disabled={loadingState !== 'ready'} onClick={startCountdown} type="button"><Play aria-hidden="true" /> Start</button></section>}
         {phase === 'countdown' && <section aria-live="assertive" className="countdown-overlay">{countdown}</section>}
-        {phase === 'paused' && <section className="pause-overlay"><p className="eyebrow">Paused</p><h1>Take a breath</h1><p>Press Space or Escape to resume.</p><div><button onClick={resumeGame} type="button"><Play aria-hidden="true" /> Resume</button><button onClick={requestRestart} type="button"><RotateCcw aria-hidden="true" /> Restart</button></div></section>}
+        {phase === 'paused' && <section className="pause-overlay"><p className="eyebrow">Paused</p><h1>Take a breath</h1><p>{isHoloboxPortrait ? 'Tap Resume when you’re ready.' : 'Press Space or Escape to resume.'}</p><div><button onClick={resumeGame} type="button"><Play aria-hidden="true" /> Resume</button><button onClick={requestRestart} type="button"><RotateCcw aria-hidden="true" /> Restart</button></div></section>}
         <div aria-label={`${Math.round(progress)}% through song`} aria-valuemax="100" aria-valuemin="0" aria-valuenow={Math.round(progress)} className="game-progress" role="progressbar"><span style={{ width: `${progress}%` }} /></div>
       </section>
     </main>

@@ -58,9 +58,10 @@ export default function Dashboard() {
         <div className="dashboard-grid__main">
           <SectionCard title="Recently edited songs">
             {summary.recentSongs.length === 0 ? <EmptyState description="Save a draft in Studio to begin." title="No songs yet" /> : <div className="dashboard-song-list">
-              {summary.recentSongs.map((song) => <article className="dashboard-song-item" key={song.id}>
+              {summary.recentSongs.map((song) => <article className="dashboard-song-item dashboard-song-item--actionable" key={song.id}>
                 <Artwork song={song} />
-                <div className="dashboard-song-copy"><h3>{song.title}</h3><p>{song.artist || 'Artist not set'}</p><span className={`dashboard-song-badge is-${song.status.toLowerCase()}`}>{song.status}</span><small>Edited {new Date(song.updatedAt).toLocaleString()}</small><Link className="inline-link" to={`/creator/studio/${song.id}`}>Open in Studio</Link></div>
+                <div className="dashboard-song-copy"><h3>{song.title}</h3><p>{song.artist || 'Artist not set'}</p><span className={`dashboard-song-badge is-${song.status.toLowerCase()}`}>{song.status}</span><small>Edited {new Date(song.updatedAt).toLocaleString()}</small></div>
+                <Link className="inline-link dashboard-item-action" to={`/creator/studio/${song.id}`}>Open in Studio</Link>
               </article>)}
             </div>}
           </SectionCard>
@@ -68,7 +69,14 @@ export default function Dashboard() {
         <div className="dashboard-grid__aside">
           <SectionCard title="Generation jobs">
             {summary.generationJobs.length === 0 ? <EmptyState description="Generation attempts will appear here." title="No generation jobs" /> : <div className="dashboard-job-list">
-              {summary.generationJobs.map((job) => <article className="dashboard-job-item" key={job.id}><strong>{job.song?.title || 'Untitled song'}</strong><span>{job.status}</span>{job.errorMessage ? <small>{job.errorMessage}</small> : null}<Link className="inline-link" to={job.status === 'COMPLETED' ? `/creator/editor/${job.id}` : `/creator/generation/${job.id}`}>{job.status === 'COMPLETED' ? 'Open video editor' : 'View status'}</Link></article>)}
+              {summary.generationJobs.map((job) => <article className="dashboard-job-item dashboard-job-item--actionable" key={job.id}>
+                <div className="dashboard-job-copy">
+                  <strong>{job.song?.title || 'Untitled song'}</strong>
+                  <span className={`dashboard-song-badge is-${job.status.toLowerCase()}`}>{job.status.replaceAll('_', ' ')}</span>
+                  {job.errorMessage ? <small>{job.errorMessage}</small> : null}
+                </div>
+                <Link className="inline-link dashboard-item-action" to={job.status === 'COMPLETED' ? `/creator/editor/${job.id}` : `/creator/generation/${job.id}`}>{job.status === 'COMPLETED' ? 'Open video editor' : 'View status'}</Link>
+              </article>)}
             </div>}
           </SectionCard>
         </div>

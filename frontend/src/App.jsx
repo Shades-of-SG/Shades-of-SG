@@ -2,6 +2,7 @@ import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom'
 import ProtectedRoute from './components/ProtectedRoute'
 import CreatorRoute from './components/CreatorRoute'
 import RhythmGame from './components/RhythmGame'
+import HoloboxExhibitionFrame from './components/HoloboxExhibitionFrame'
 import ScrollToTop from './components/ScrollToTop'
 import { useAuth } from './context/AuthContext'
 import AuthLayout from './layouts/AuthLayout'
@@ -107,8 +108,9 @@ function App() {
 
   return (
     <BrowserRouter>
-      <ScrollToTop />
-      {token && user && !hasActiveAccount(user) ? <AccountAccessSuspended /> : <Routes>
+      <HoloboxExhibitionFrame>
+        <ScrollToTop />
+        {token && user && !hasActiveAccount(user) ? <AccountAccessSuspended /> : <Routes>
         <Route element={<MainExperience />}>
           <Route element={<Landing />} path="/" />
           <Route element={<SongsLibrary />} path="/songs" />
@@ -190,6 +192,7 @@ function App() {
         <Route element={<RhythmGame />} path="/game/:songId" />
         <Route element={<NotFound />} path="*" />
       </Routes>}
+      </HoloboxExhibitionFrame>
     </BrowserRouter>
   )
 }

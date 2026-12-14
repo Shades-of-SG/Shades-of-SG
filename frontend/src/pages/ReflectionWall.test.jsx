@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
@@ -31,16 +31,55 @@ describe('ReflectionWall guest likes', () => {
 
   afterEach(cleanup)
 
-  it('keeps the filter toolbar to one row without a second song search field', async () => {
+  it('uses custom Song and Sort pickers without native selects or a second song search field', async () => {
     render(<MemoryRouter><ReflectionWall /></MemoryRouter>)
 
-    await screen.findByRole('option', { name: 'Home' })
+    await screen.findByText('An anonymous memory.')
+    const filtersRegion = screen.getByRole('region', { name: 'Reflection filters' })
+    expect(filtersRegion.querySelectorAll('select')).toHaveLength(0)
     expect(screen.getByRole('searchbox', { name: 'Search reflections' })).toBeInTheDocument()
-    expect(screen.queryByRole('searchbox', { name: 'Search song' })).not.toBeInTheDocument()
-    expect(screen.getByRole('combobox', { name: 'Song' })).toBeInTheDocument()
 
-    fireEvent.change(screen.getByRole('combobox', { name: 'Song' }), { target: { value: 'song-1' } })
+    const songTrigger = screen.getByRole('combobox', { name: /Song/ })
+    expect(songTrigger).toHaveTextContent('All songs')
+    fireEvent.click(songTrigger)
+
+    expect(screen.queryByRole('searchbox', { name: 'Search song' })).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('option', { name: 'Home' }))
+
+    expect(songTrigger).toHaveTextContent('Home')
     expect(screen.getByText('1 reflection found')).toBeInTheDocument()
+  })
+
+  it('sorts reflections using the custom Sort picker', async () => {
+    getReflections.mockResolvedValue([
+      reflection,
+      {
+        ...reflection,
+        commentCount: 5,
+        content: 'Most discussed memory.',
+        createdAt: '2026-07-01T08:00:00Z',
+        id: 'reflection-2',
+        likeCount: 1,
+      },
+    ])
+    render(<MemoryRouter><ReflectionWall /></MemoryRouter>)
+
+    await screen.findByText('An anonymous memory.')
+    expect(screen.getAllByRole('article')[0]).toHaveTextContent('An anonymous memory.')
+
+    const sortTrigger = screen.getByRole('combobox', { name: /Sort/ })
+    expect(sortTrigger).toHaveTextContent('Latest')
+    fireEvent.click(sortTrigger)
+
+    const listbox = screen.getByRole('listbox', { name: 'Sort' })
+    expect(within(listbox).getByRole('option', { name: 'Latest' })).toBeInTheDocument()
+    expect(within(listbox).getByRole('option', { name: 'Oldest' })).toBeInTheDocument()
+    expect(within(listbox).getByRole('option', { name: 'Most liked' })).toBeInTheDocument()
+    expect(within(listbox).getByRole('option', { name: 'Most discussed' })).toBeInTheDocument()
+
+    fireEvent.click(within(listbox).getByRole('option', { name: 'Most discussed' }))
+    expect(sortTrigger).toHaveTextContent('Most discussed')
+    expect(screen.getAllByRole('article')[0]).toHaveTextContent('Most discussed memory.')
   })
 
   it('prefills a post-game reflection without filtering the public wall', async () => {
@@ -48,7 +87,7 @@ describe('ReflectionWall guest likes', () => {
 
     expect(await screen.findByText('An anonymous memory.')).toBeInTheDocument()
     expect(getReflections).toHaveBeenCalledWith(null, '')
-    expect(screen.getByRole('combobox', { name: 'Song' })).toHaveValue('')
+    expect(screen.getByRole('combobox', { name: /Song/ })).toHaveTextContent('All songs')
   })
 
   it('lets a guest toggle the card heart and keeps an open modal synchronized', async () => {

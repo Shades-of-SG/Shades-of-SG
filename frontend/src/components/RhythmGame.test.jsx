@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import RhythmGame from './RhythmGame'
-import { getHoldRenderGeometry } from '../game/rhythmRenderer'
+import { getHitLineY, getHoldRenderGeometry, getNoteY, HOLOBOX_MEDIA_QUERY } from '../game/rhythmRenderer'
 import { AuthProvider } from '../context/AuthContext'
 
 const mocks = vi.hoisted(() => ({
@@ -252,5 +252,82 @@ describe('RhythmGame controls and lifecycle', () => {
     fireEvent.change(slider, { target: { value: '100' } })
     fireEvent.click(await screen.findByRole('button', { name: 'Save Offset' }))
     await waitFor(() => expect(mocks.saveBeatmapSettings).toHaveBeenCalledWith('song-1', 'medium', 100, 'creator-token'))
+  })
+
+  it('computes bottom-to-top note and hold geometry for upscroll mode', () => {
+    const hitLineY = getHitLineY(1000, 'up')
+    expect(hitLineY).toBe(160)
+    expect(getNoteY(0, hitLineY, 1000, 'up')).toBe(1000)
+    expect(getNoteY(1, hitLineY, 1000, 'up')).toBe(160)
+
+    const holdGeometry = getHoldRenderGeometry({
+      endMs: 3000,
+      startMs: 1000,
+      status: 'holding',
+      type: 'hold',
+    }, 2000, 'medium', 1, hitLineY, { canvasHeight: 1000, direction: 'up' })
+
+    expect(holdGeometry.headY).toBe(160)
+    expect(holdGeometry.tailY).toBeGreaterThan(160)
+    expect(holdGeometry.tailY).toBeLessThanOrEqual(1000)
+    expect(holdGeometry.top).toBe(160)
+    expect(holdGeometry.bodyHeight).toBeGreaterThan(16)
+  })
+
+  it('uses rising notes and letter-free target receptors in Holobox 9:16 portrait mode', async () => {
+    const fillTextSpy = vi.fn()
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+      beginPath: vi.fn(), clearRect: vi.fn(), closePath: vi.fn(),
+      createLinearGradient: () => ({ addColorStop: vi.fn() }),
+      fill: vi.fn(), fillRect: vi.fn(), fillText: fillTextSpy,
+      lineTo: vi.fn(), moveTo: vi.fn(), quadraticCurveTo: vi.fn(),
+      setTransform: vi.fn(), stroke: vi.fn(), strokeRect: vi.fn(),
+    })
+    vi.stubGlobal('matchMedia', vi.fn((query) => ({
+      addEventListener: vi.fn(),
+      addListener: vi.fn(),
+      matches: query === HOLOBOX_MEDIA_QUERY,
+      media: query,
+      removeEventListener: vi.fn(),
+      removeListener: vi.fn(),
+    })))
+
+    renderGame()
+
+    expect(await screen.findByText('Tap each lane as notes rise into the top target bar.')).toBeInTheDocument()
+    expect(screen.getByLabelText('Rising tap and hold notes')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Lane 1' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Lane 4' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Lane 1, D' })).not.toBeInTheDocument()
+
+    const drawnTexts = fillTextSpy.mock.calls.map(([text]) => text)
+    expect(drawnTexts).not.toEqual(expect.arrayContaining(['D', 'F', 'J', 'K']))
+
+    fireEvent.click(screen.getByRole('button', { name: /show details/i }))
+    expect(screen.getByText(/Touch lanes/)).toBeInTheDocument()
+    expect(screen.queryByText(/D F J K/)).not.toBeInTheDocument()
+
+    let nextFrame
+    mocks.loadBeatmap.mockResolvedValueOnce({
+      ...chart(),
+      notes: [{ id: 'portrait-tap', lane: 0, startMs: 1000, status: 'pending', type: 'tap' }],
+    })
+    cleanup()
+    renderGame()
+    const start = await screen.findByRole('button', { name: 'Start' })
+    const audio = document.querySelector('audio')
+    vi.useFakeTimers()
+    vi.stubGlobal('requestAnimationFrame', vi.fn((callback) => { nextFrame = callback; return 1 }))
+
+    await act(async () => {
+      fireEvent.click(start)
+      await Promise.resolve()
+      vi.advanceTimersByTime(2800)
+      await Promise.resolve()
+    })
+    Object.defineProperty(audio, 'currentTime', { configurable: true, value: 1, writable: true })
+    await act(async () => nextFrame?.())
+    fireEvent.pointerDown(screen.getByRole('button', { name: 'Lane 1' }), { pointerId: 1 })
+    expect(screen.getAllByText('PERFECT').length).toBeGreaterThan(0)
   })
 })

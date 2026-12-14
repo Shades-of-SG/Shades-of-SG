@@ -1,12 +1,30 @@
 import { getNoteProgress } from '../utils/rhythmTiming'
 
-export function getHoldRenderGeometry(note, songTimeMs, difficulty, noteSpeed, hitLineY) {
+export const DOWNSCROLL_HIT_LINE_RATIO = 0.84
+export const UPSCROLL_HIT_LINE_RATIO = 0.16
+export const HOLOBOX_MEDIA_QUERY = '(orientation: portrait) and (max-aspect-ratio: 3 / 4)'
+
+export function getHitLineY(canvasHeight, direction = 'down') {
+  return canvasHeight * (direction === 'up' ? UPSCROLL_HIT_LINE_RATIO : DOWNSCROLL_HIT_LINE_RATIO)
+}
+
+export function getNoteY(progress, hitLineY, canvasHeight = 0, direction = 'down') {
+  if (direction === 'up') {
+    return canvasHeight - progress * (canvasHeight - hitLineY)
+  }
+  return progress * hitLineY
+}
+
+export function getHoldRenderGeometry(note, songTimeMs, difficulty, noteSpeed, hitLineY, options = {}) {
+  const { canvasHeight = 0, direction = 'down' } = options
   const headProgress = getNoteProgress(note.startMs, songTimeMs, difficulty, noteSpeed)
   const tailProgress = getNoteProgress(note.endMs, songTimeMs, difficulty, noteSpeed)
-  const headY = note.status === 'holding' ? hitLineY : headProgress * hitLineY
+  const rawHeadY = getNoteY(headProgress, hitLineY, canvasHeight, direction)
+  const rawTailY = getNoteY(tailProgress, hitLineY, canvasHeight, direction)
+  const headY = note.status === 'holding' ? hitLineY : rawHeadY
   const tailY = note.status === 'holding'
-    ? Math.min(tailProgress * hitLineY, hitLineY)
-    : tailProgress * hitLineY
+    ? (direction === 'up' ? Math.max(rawTailY, hitLineY) : Math.min(rawTailY, hitLineY))
+    : rawTailY
 
   return {
     bodyHeight: Math.max(16, Math.abs(headY - tailY)),

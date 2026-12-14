@@ -71,26 +71,29 @@ html {
 
 ## 4. 9:16 Holobox Ergonomics & Placement Architecture
 
-### Vertical Ergonomic Zones
+### 60 / 40 Open House Booth Split
 ```text
 +--------------------------------------------------+  0%
-|  COMPACT TOP MASTHEAD (non-critical utilities)   |
-+--------------------------------------------------+  ~5%
-|  ZONE 1: EYE-LEVEL SHOWCASE (5% – 36%)           |
-|  - Hero storytelling / 16:9 Video Stage          |
-|  - Fraunces Display Title & Cultural Context     |
-|  - Live Rhythm Score HUD                         |
-+--------------------------------------------------+ ~36%
-|  ZONE 2: HAND & THUMB REACH ZONE (36% – 89%)     |
-|  - Video transport controls & finger scrubber    |
-|  - Search, filter chips, CTAs                    |
-|  - Trivia answers, Rhythm touch lanes, Cards     |
-|  - Dark-slate bottom sheets for modals/drawers   |
-+--------------------------------------------------+ ~89%
-|  ZONE 3: FIXED BOTTOM NAVIGATION DOCK (89–100%)  |
-|  Home  |  Songs  |  Learn  |  Rhythm  |  Wall    |
+|  TOP 60% — INTERACTIVE TOUCHSCREEN APP VIEWPORT  |
+|  - Compact top masthead & page content           |
+|  - 3-column Rhythm Arcade during /game/:songId   |
+|  - Mid-screen navigation dock pinned at bottom   |
+|    edge of the 60% pane (immediately above seam) |
++==================================================+ 60%  <-- Architectural Splitter Rail
+|  BOTTOM 40% — PERMANENT OPEN HOUSE BOOTH DECK    |
+|  +----------------------+ +--------------------+ |
+|  | LEFT: BOOTH POSTER   | | RIGHT: PROJECT     | |
+|  | - Prize Tiers        | | STORY & JOURNEY    | |
+|  | - Rhythm Challenge   | | - Why We Built     | |
+|  | - Play Challenge CTA | | - 01..03 Milestones| |
+|  +----------------------+ +--------------------+ |
+|  Booth Grounding Footer Strip                    |
 +--------------------------------------------------+ 100%
 ```
+
+- **Top 60% (`60dvh`, chest-to-eye interactive zone)**: Independently scrolling stage (`holobox-app-viewport` + `holobox-app-scroller`) with `transform: translateZ(0)` on the non-scrolling frame so fixed navigation docks, modal bottom sheets, and Rhythm Game background video stay trapped strictly inside the upper 60%.
+- **Architectural Splitter Rail**: Recessed bezel divider with dual-tone violet-to-brass hairline separating interactive controls above from permanent booth signage below.
+- **Bottom 40% (`40dvh`, permanent Open House Booth Showcase)**: Balanced 2-column showcase stage with double-inset framing, swap-ready attract poster (left: prize tiers, Rhythm Game Challenge slot, and interactive CTA) and curatorial project story (right: problem statement, 3-step chronological journey, and team message slot), grounded by a booth footer strip.
 
 ### Mandatory Touchscreen & Accessibility Standards
 - **Touch Target Floor**: Every interactive control (`button`, `nav a`, `input`, `select`, `summary`, `[role="button"]`, pagination, filter chip, close icon) has `min-block-size: max(56px, 3.5rem)` and `min-inline-size: max(56px, 3.5rem)` in portrait, with at least `12px–16px` spacing between adjacent targets.

@@ -720,7 +720,7 @@ describe('App', () => {
       ok: true, status: 200,
     })))
     render(<AuthProvider><App /></AuthProvider>)
-    expect(await screen.findByDisplayValue('Deep Link Song')).toBeInTheDocument()
+    await waitFor(() => expect(screen.getByRole('combobox', { name: /Song/ })).toHaveTextContent('Deep Link Song'))
     expect(screen.queryByText(/requested Song is unavailable/i)).not.toBeInTheDocument()
   })
 })
