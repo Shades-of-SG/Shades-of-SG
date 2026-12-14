@@ -384,6 +384,7 @@ a.rw-discussion-author:hover strong { color: #7040db; text-decoration: underline
 }
 
 .studio-page {
+  align-content: start;
   background:
     radial-gradient(circle at 52% 0%, rgba(76, 29, 149, 0.22), transparent 34%),
     linear-gradient(180deg, #080e2a 0%, #060b24 100%);
@@ -7443,6 +7444,7 @@ textarea {
 }
 
 .creator-page {
+  align-content: start;
   background:
     radial-gradient(circle at 52% 0%, rgba(76, 29, 149, 0.22), transparent 34%),
     linear-gradient(180deg, #080e2a 0%, #060b24 100%);

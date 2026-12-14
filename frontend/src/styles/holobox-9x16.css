@@ -4788,16 +4788,20 @@
   .creator-profile,
   .creator-profile-settings,
   .creator-main > .page-stack {
+    align-content: start;
     margin: 0;
     max-width: 100%;
+    min-height: 100%;
     min-width: 0;
     padding: clamp(1rem, 2dvh, 1.5rem) clamp(1rem, 2.8dvw, 1.5rem) calc(var(--creator-dock-height) + 2rem);
     width: 100%;
   }
 
   .studio-page {
+    align-content: start;
     margin: 0;
     max-width: 100%;
+    min-height: 100%;
     min-width: 0;
     padding: clamp(1rem, 2dvh, 1.5rem) clamp(1rem, 2.8dvw, 1.5rem) calc(var(--creator-dock-height) + 9rem);
     width: 100%;
@@ -4912,6 +4916,7 @@
   .creator-page__header,
   .studio-header {
     align-items: stretch;
+    align-self: start;
     display: flex;
     flex-direction: row;
     gap: 1.25rem 1.5rem;
