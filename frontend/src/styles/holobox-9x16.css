@@ -4856,12 +4856,14 @@
     width: auto;
   }
 
+  .creator-sidebar nav.creator-sidebar__nav,
   .creator-sidebar__nav {
     display: grid;
     flex: 1 1 auto;
     gap: 0.35rem;
     grid-template-columns: repeat(5, minmax(0, 1fr));
     min-width: 0;
+    width: 100%;
   }
 
   .creator-sidebar__nav a {
@@ -4879,6 +4881,7 @@
     padding: 0.4rem 0.25rem;
     position: relative;
     text-align: center;
+    width: 100%;
   }
 
   .creator-sidebar__link.active {
