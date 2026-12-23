@@ -13,6 +13,7 @@ jest.mock('../services/whisperClient', () => ({
 
 const {
     buildTimedSegmentsFromWords,
+    chunkWordsForAi,
     DEFAULT_TRANSCRIPTION_MODEL,
     formatLyricsDraft,
     getTranscriptionConfigStatus,
@@ -200,5 +201,221 @@ describe('transcription service', () => {
         expect(buildTimedSegmentsFromWords(null)).toEqual([]);
         expect(buildTimedSegmentsFromWords([])).toEqual([]);
         expect(buildTimedSegmentsFromWords([{ word: '', start: 0, end: 1 }])).toEqual([]);
+    });
+
+    test('uses AI semantic grouping to keep English lyric phrases intact with exact Whisper timestamps', async () => {
+        const words = [
+            { word: "you're", start: 0.0, end: 0.5 },
+            { word: 'feeling', start: 0.5, end: 1.4 },
+            { word: 'kind', start: 1.4, end: 2.1 },
+            { word: 'of', start: 2.1, end: 2.6 },
+            { word: 'down', start: 2.6, end: 3.54 },
+            { word: 'from', start: 3.54, end: 4.1 },
+            { word: 'all', start: 4.1, end: 4.6 },
+            { word: 'of', start: 4.6, end: 5.0 },
+            { word: 'this', start: 5.0, end: 5.8 },
+            { word: 'emotions', start: 5.8, end: 7.24 },
+            { word: "you're", start: 7.24, end: 7.9 },
+            { word: 'keeping', start: 7.9, end: 9.0 },
+            { word: 'inside', start: 9.0, end: 10.68 },
+            { word: 'I', start: 10.68, end: 11.4 },
+            { word: 'stop', start: 11.4, end: 12.86 },
+            { word: 'living', start: 12.86, end: 13.9 },
+            { word: 'in', start: 13.9, end: 14.4 },
+            { word: 'your', start: 14.4, end: 15.1 },
+            { word: 'thoughts', start: 15.1, end: 16.5 },
+            { word: 'what', start: 16.5, end: 17.2 },
+            { word: 'a', start: 17.2, end: 17.6 },
+            { word: 'sick', start: 17.6, end: 18.7 },
+            { word: 'emotion', start: 18.7, end: 20.4 },
+            { word: 'keeping', start: 20.4, end: 21.6 },
+            { word: 'you', start: 21.6, end: 22.4 },
+            { word: 'up', start: 22.4, end: 23.2 },
+            { word: 'yeah', start: 23.2, end: 24.88 },
+            { word: 'so', start: 24.88, end: 25.3 },
+            { word: 'you', start: 25.3, end: 25.8 },
+            { word: 'could', start: 25.8, end: 26.3 },
+            { word: 'be', start: 26.3, end: 26.8 },
+            { word: 'wrong', start: 26.8, end: 27.36 },
+        ];
+
+        const aiCreate = jest.fn().mockResolvedValue({
+            choices: [{
+                message: {
+                    content: JSON.stringify({
+                        blocks: [
+                            { startWord: 0, endWord: 4 },
+                            { startWord: 5, endWord: 9 },
+                            { startWord: 10, endWord: 12 },
+                            { startWord: 13, endWord: 18 },
+                            { startWord: 19, endWord: 22 },
+                            { startWord: 23, endWord: 26 },
+                            { startWord: 27, endWord: 31 },
+                        ],
+                    }),
+                },
+            }],
+        });
+
+        mockSuccessfulTranscription({
+            duration: 28,
+            text: words.map((w) => w.word).join(' '),
+            words,
+            segments: [],
+        });
+
+        const result = await transcribeMediaBuffer({
+            fileName: 'song.mp3',
+            mediaBuffer: Buffer.from('test audio'),
+            mimeType: 'audio/mpeg',
+            maxDurationSecs: 28,
+            refineBlocksWithAi: true,
+            aiClient: { chat: { completions: { create: aiCreate } } },
+        });
+
+        expect(aiCreate).toHaveBeenCalledTimes(1);
+        expect(result.segments).toEqual([
+            { start: 0, end: 3.54, text: "you're feeling kind of down" },
+            { start: 3.54, end: 7.24, text: 'from all of this emotions' },
+            { start: 7.24, end: 10.68, text: "you're keeping inside" },
+            { start: 10.68, end: 16.5, text: 'I stop living in your thoughts' },
+            { start: 16.5, end: 20.4, text: 'what a sick emotion' },
+            { start: 20.4, end: 24.88, text: 'keeping you up yeah' },
+            { start: 24.88, end: 27.36, text: 'so you could be wrong' },
+        ]);
+    });
+
+    test('retries invalid non-contiguous AI block ranges and falls back cleanly on repeated failure', async () => {
+        const words = [
+            { word: 'stop', start: 0.0, end: 0.8 },
+            { word: 'living', start: 0.8, end: 1.5 },
+            { word: 'in', start: 1.5, end: 1.9 },
+            { word: 'your', start: 1.9, end: 2.3 },
+            { word: 'thoughts', start: 2.3, end: 3.1 },
+            { word: 'tonight', start: 3.1, end: 4.9 },
+        ];
+
+        mockSuccessfulTranscription({
+            duration: 5.0,
+            text: words.map((w) => w.word).join(' '),
+            words,
+            segments: [],
+        });
+
+        const repairedAiCreate = jest.fn()
+            .mockResolvedValueOnce({
+                choices: [{
+                    message: {
+                        content: JSON.stringify({
+                            blocks: [
+                                { startWord: 0, endWord: 1 },
+                                { startWord: 3, endWord: 5 },
+                            ],
+                        }),
+                    },
+                }],
+            })
+            .mockResolvedValueOnce({
+                choices: [{
+                    message: {
+                        content: JSON.stringify({
+                            blocks: [
+                                { startWord: 0, endWord: 4 },
+                                { startWord: 5, endWord: 5 },
+                            ],
+                        }),
+                    },
+                }],
+            });
+
+        const repaired = await transcribeMediaBuffer({
+            fileName: 'song.mp3',
+            mediaBuffer: Buffer.from('test audio'),
+            mimeType: 'audio/mpeg',
+            refineBlocksWithAi: true,
+            aiClient: { chat: { completions: { create: repairedAiCreate } } },
+        });
+
+        expect(repairedAiCreate).toHaveBeenCalledTimes(2);
+        expect(repaired.segments).toEqual([
+            { start: 0, end: 3.1, text: 'stop living in your thoughts' },
+            { start: 3.1, end: 4.9, text: 'tonight' },
+        ]);
+
+        const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+        const failingAiCreate = jest.fn().mockRejectedValue(new Error('OpenAI unavailable'));
+
+        const fallback = await transcribeMediaBuffer({
+            fileName: 'song.mp3',
+            mediaBuffer: Buffer.from('test audio'),
+            mimeType: 'audio/mpeg',
+            refineBlocksWithAi: true,
+            aiClient: { chat: { completions: { create: failingAiCreate } } },
+        });
+
+        warnSpy.mockRestore();
+        expect(fallback.segments).toEqual(buildTimedSegmentsFromWords(words, 5.0));
+    });
+
+    test('expands coarse fallback segments proportionally for AI semantic splitting clamped to duration', async () => {
+        const aiCreate = jest.fn().mockResolvedValue({
+            choices: [{
+                message: {
+                    content: JSON.stringify({
+                        blocks: [
+                            { startWord: 0, endWord: 4 },
+                            { startWord: 5, endWord: 10 },
+                            { startWord: 11, endWord: 14 },
+                        ],
+                    }),
+                },
+            }],
+        });
+
+        mockSuccessfulTranscription({
+            text: "you're feeling kind of down I stop living in your thoughts what a sick emotion",
+            words: [],
+            segments: [
+                { id: 0, start: 0, end: 11, text: "you're feeling kind of down" },
+                { id: 1, start: 11, end: 30, text: 'I stop living in your thoughts what a sick emotion' },
+            ],
+        });
+
+        const result = await transcribeMediaBuffer({
+            fileName: 'song.mp3',
+            mediaBuffer: Buffer.from('test audio'),
+            mimeType: 'audio/mpeg',
+            maxDurationSecs: 28,
+            refineBlocksWithAi: true,
+            aiClient: { chat: { completions: { create: aiCreate } } },
+        });
+
+        expect(aiCreate).toHaveBeenCalledTimes(1);
+        expect(result.segments).toHaveLength(3);
+        expect(result.segments.map((s) => s.text)).toEqual([
+            "you're feeling kind of down",
+            'I stop living in your thoughts',
+            'what a sick emotion',
+        ]);
+        expect(result.segments[0].start).toBe(0);
+        expect(result.segments[0].end).toBe(11);
+        expect(result.segments[2].end).toBe(28);
+    });
+
+    test('chunkWordsForAi splits long songs at the largest inter-word silence gap', () => {
+        const words = Array.from({ length: 260 }, (_, idx) => {
+            const gapBonus = idx > 180 ? 1.5 : 0;
+            return {
+                word: `w${idx}`,
+                start: idx * 0.4 + gapBonus,
+                end: idx * 0.4 + 0.3 + gapBonus,
+            };
+        });
+
+        const windows = chunkWordsForAi(words);
+        expect(windows).toHaveLength(2);
+        expect(windows[0].length).toBe(181);
+        expect(windows[1].length).toBe(79);
+        expect(windows.flat().length).toBe(260);
     });
 });

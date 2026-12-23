@@ -1,5 +1,6 @@
 const { toFile } = require('openai');
 const { getWhisperClient } = require('./whisperClient');
+const { requestOpenAiJson } = require('./openaiJsonService');
 const {
     deriveBlocksFromLyrics,
     isPlaceholderLyric,
@@ -79,16 +80,22 @@ async function transcribeMedia({ fileName, mediaBase64, mimeType }) {
     return transcribeMediaBuffer({ fileName, mediaBuffer, mimeType });
 }
 
-function buildTimedSegmentsFromWords(rawWords, maxDurationSecs = null) {
+const AI_BLOCK_CHUNK_THRESHOLD = 220;
+const AI_BLOCK_CHUNK_MIN = 150;
+const AI_BLOCK_CHUNK_TARGET = 200;
+const AI_BLOCK_MAX_WORDS = 14;
+const AI_WORD_GAP_MARKER_SECS = 0.35;
+
+function normalizeTimedWords(rawWords, maxDurationSecs = null) {
     if (!Array.isArray(rawWords) || rawWords.length === 0) return [];
 
     const hasMaxDuration = Number.isFinite(maxDurationSecs) && maxDurationSecs > 0;
-    const words = rawWords
+    return rawWords
         .map((item) => {
-            const text = String(item?.word || '').trim();
+            const word = String(item?.word ?? item?.text ?? '').trim();
             const rawStart = Number(item?.start);
             const rawEnd = Number(item?.end);
-            if (!text || !Number.isFinite(rawStart) || !Number.isFinite(rawEnd)) return null;
+            if (!word || !Number.isFinite(rawStart) || !Number.isFinite(rawEnd)) return null;
 
             let start = Math.max(0, rawStart);
             let end = Math.max(start, rawEnd);
@@ -97,14 +104,217 @@ function buildTimedSegmentsFromWords(rawWords, maxDurationSecs = null) {
                 end = Math.min(end, maxDurationSecs);
             }
 
-            return { start, end, text };
+            return { word, start, end };
         })
         .filter(Boolean);
+}
+
+function expandSegmentsToTimedWords(rawSegments, maxDurationSecs = null) {
+    if (!Array.isArray(rawSegments) || rawSegments.length === 0) return [];
+
+    const hasMaxDuration = Number.isFinite(maxDurationSecs) && maxDurationSecs > 0;
+    const expanded = [];
+
+    for (const seg of rawSegments) {
+        const text = String(seg?.text ?? seg?.lyrics ?? '').trim();
+        if (!text) continue;
+
+        const words = text.split(/\s+/).filter(Boolean);
+        if (words.length === 0) continue;
+
+        let start = Math.max(0, Number(seg?.start ?? seg?.startTime) || 0);
+        let end = Math.max(start, Number(seg?.end ?? seg?.endTime) || start);
+        if (hasMaxDuration) {
+            start = Math.min(start, maxDurationSecs);
+            end = Math.min(end, maxDurationSecs);
+        }
+        end = Math.max(start, end);
+
+        const totalDuration = end - start;
+        const weights = words.map((w) => Math.max(1, w.length));
+        const totalWeight = weights.reduce((sum, w) => sum + w, 0);
+
+        let cursorWeight = 0;
+        let prevEnd = start;
+
+        for (let i = 0; i < words.length; i += 1) {
+            const wStart = i === 0 ? start : prevEnd;
+            cursorWeight += weights[i];
+            const rawEnd = i === words.length - 1
+                ? end
+                : start + (totalDuration * (cursorWeight / totalWeight));
+            const wEnd = i === words.length - 1
+                ? Math.max(wStart, end)
+                : Math.min(end, Math.max(wStart, rawEnd));
+            prevEnd = wEnd;
+            expanded.push({ word: words[i], start: wStart, end: wEnd });
+        }
+    }
+
+    return expanded;
+}
+
+function chunkWordsForAi(words, targetChunkSize = AI_BLOCK_CHUNK_TARGET) {
+    if (!Array.isArray(words) || words.length === 0) return [];
+    if (words.length <= AI_BLOCK_CHUNK_THRESHOLD) return [words];
+
+    const windows = [];
+    let cursor = 0;
+
+    while (cursor < words.length) {
+        const remaining = words.length - cursor;
+        if (remaining <= AI_BLOCK_CHUNK_THRESHOLD) {
+            windows.push(words.slice(cursor));
+            break;
+        }
+
+        const minSplit = cursor + Math.min(AI_BLOCK_CHUNK_MIN, Math.max(1, targetChunkSize - 1));
+        const maxSplit = Math.min(words.length - 1, cursor + AI_BLOCK_CHUNK_THRESHOLD);
+        let splitAt = Math.min(maxSplit, cursor + targetChunkSize);
+        let largestGap = -1;
+
+        for (let i = minSplit; i < maxSplit; i += 1) {
+            const gap = Number(words[i + 1].start) - Number(words[i].end);
+            if (gap > largestGap) {
+                largestGap = gap;
+                splitAt = i + 1;
+            }
+        }
+
+        if (splitAt <= cursor) splitAt = Math.min(words.length, cursor + targetChunkSize);
+        windows.push(words.slice(cursor, splitAt));
+        cursor = splitAt;
+    }
+
+    return windows;
+}
+
+function lyricBlockValidationError(message) {
+    const error = new Error(message);
+    error.name = 'LyricBlockValidationError';
+    return error;
+}
+
+function validateSemanticBlockRanges(parsed, wordCount) {
+    const rawBlocks = parsed?.blocks;
+    if (!Array.isArray(rawBlocks) || rawBlocks.length === 0) {
+        throw lyricBlockValidationError('JSON must contain a non-empty "blocks" array.');
+    }
+
+    let expectedStart = 0;
+    const validated = rawBlocks.map((block, idx) => {
+        const startWord = block?.startWord;
+        const endWord = block?.endWord;
+
+        if (!Number.isInteger(startWord) || !Number.isInteger(endWord)) {
+            throw lyricBlockValidationError(`Block ${idx} must have integer startWord and endWord indices.`);
+        }
+        if (startWord !== expectedStart) {
+            throw lyricBlockValidationError(`Block ${idx} must start at word ${expectedStart}, got ${startWord}.`);
+        }
+        if (endWord < startWord || endWord >= wordCount) {
+            throw lyricBlockValidationError(`Block ${idx} has out-of-range endWord ${endWord} (word count: ${wordCount}).`);
+        }
+        if (wordCount > AI_BLOCK_MAX_WORDS && (endWord - startWord + 1) > AI_BLOCK_MAX_WORDS) {
+            throw lyricBlockValidationError(`Block ${idx} spans ${endWord - startWord + 1} words; maximum is ${AI_BLOCK_MAX_WORDS}.`);
+        }
+
+        expectedStart = endWord + 1;
+        return { startWord, endWord };
+    });
+
+    if (expectedStart !== wordCount) {
+        throw lyricBlockValidationError(`Blocks must cover through word ${wordCount - 1}, stopped at ${expectedStart - 1}.`);
+    }
+
+    return validated;
+}
+
+function buildBlockFromWordSlice(wordSlice, maxDurationSecs = null) {
+    const first = wordSlice[0];
+    const last = wordSlice[wordSlice.length - 1];
+    const start = Number(first.start.toFixed(2));
+    let end = Number(Math.max(first.start + 0.05, last.end).toFixed(2));
+    if (Number.isFinite(maxDurationSecs) && maxDurationSecs > 0) {
+        end = Math.min(end, Number(maxDurationSecs.toFixed(2)));
+    }
+    end = Math.max(start, end);
+    const text = wordSlice.map((w) => w.word).join(' ').replace(/\s+([.,!?;:])/g, '$1').trim();
+    return { start, end, text };
+}
+
+function formatWordsForAi(windowWords) {
+    const parts = [];
+    for (let i = 0; i < windowWords.length; i += 1) {
+        const w = windowWords[i];
+        parts.push(`${i}:${w.word}(${w.start.toFixed(2)}-${w.end.toFixed(2)})`);
+        if (i < windowWords.length - 1) {
+            const gap = windowWords[i + 1].start - w.end;
+            if (gap >= AI_WORD_GAP_MARKER_SECS) {
+                parts.push(`[gap ${gap.toFixed(2)}s]`);
+            }
+        }
+    }
+    return parts.join(' ');
+}
+
+async function refineWordsIntoSemanticBlocks(words, { maxDurationSecs = null, client } = {}) {
+    const normalizedWords = normalizeTimedWords(words, maxDurationSecs);
+    if (normalizedWords.length === 0) return [];
+
+    const totalSpan = normalizedWords[normalizedWords.length - 1].end - normalizedWords[0].start;
+    if (normalizedWords.length <= 4 && totalSpan <= 4.5) {
+        return [buildBlockFromWordSlice(normalizedWords, maxDurationSecs)];
+    }
+
+    const windows = chunkWordsForAi(normalizedWords);
+    const system = `You are a music video lyric subtitle editor specializing in natural English phrasing.
+Partition the supplied numbered lyric words (indices 0 to N-1) into clean, readable subtitle caption blocks.
+
+RULES:
+1. Break ONLY at natural grammatical, lyrical, or vocal phrase boundaries (sentences, clauses, breath/pause markers, repeated refrains).
+2. Aim for 3 to 9 words per caption block (hard maximum: 12 words). Prefer one complete 5-7s phrase over broken 3s fragments.
+3. NEVER strand a dangling subject, verb, article, preposition, or modifier at the end of a block when the rest of its phrase immediately follows (for example, do NOT end a line with "I stop", "your", "what a", "the", "a", "in", "to", "keeping", or "of"). Keep "I stop living in your thoughts" together or break cleanly after a complete clause like "what a sick emotion".
+4. Preserve every word in order with exact contiguous full coverage from 0 to N-1: blocks[0].startWord === 0, blocks[k].startWord === blocks[k-1].endWord + 1, and blocks[last].endWord === N-1.
+5. Return ONLY JSON in the shape: {"blocks":[{"startWord":0,"endWord":4},{"startWord":5,"endWord":10}]}.`;
+
+    const allBlocks = [];
+    for (const windowWords of windows) {
+        const user = `Total words: ${windowWords.length} (valid indices 0 to ${windowWords.length - 1}).
+Numbered transcript words with timestamps and audible pauses:
+${formatWordsForAi(windowWords)}`;
+
+        const ranges = await requestOpenAiJson({
+            ...(client ? { client } : {}),
+            purpose: 'semantic lyric caption splitting',
+            temperature: 0.1,
+            maxTokens: 4096,
+            system,
+            user,
+            validate: (parsed) => validateSemanticBlockRanges(parsed, windowWords.length),
+        });
+
+        for (const range of ranges) {
+            const block = buildBlockFromWordSlice(
+                windowWords.slice(range.startWord, range.endWord + 1),
+                maxDurationSecs,
+            );
+            if (block.text) allBlocks.push(block);
+        }
+    }
+
+    return allBlocks;
+}
+
+function buildTimedSegmentsFromWords(rawWords, maxDurationSecs = null) {
+    const words = normalizeTimedWords(rawWords, maxDurationSecs)
+        .map(({ word, start, end }) => ({ start, end, text: word }));
 
     if (words.length === 0) return [];
 
     const segments = [];
     let current = [];
+    const hasMaxDuration = Number.isFinite(maxDurationSecs) && maxDurationSecs > 0;
     const maxEndCap = hasMaxDuration ? Number(maxDurationSecs.toFixed(2)) : null;
 
     const flush = () => {
@@ -256,7 +466,7 @@ function normalizeFallbackSegments(rawSegments, maxDurationSecs = null) {
     return rawSegments.flatMap((seg) => splitLongFallbackSegment(seg, maxDurationSecs));
 }
 
-async function transcribeMediaBuffer({ fileName, mediaBuffer, mimeType, maxDurationSecs = null }) {
+async function transcribeMediaBuffer({ fileName, mediaBuffer, mimeType, maxDurationSecs = null, refineBlocksWithAi, aiClient }) {
     const whisper = getWhisperClient();
 
     if (!mediaBuffer || !fileName || !mimeType) {
@@ -308,12 +518,32 @@ async function transcribeMediaBuffer({ fileName, mediaBuffer, mimeType, maxDurat
     const audioDuration = whisperDuration && validMaxDuration
         ? Math.min(whisperDuration, validMaxDuration)
         : (whisperDuration || validMaxDuration);
-    const wordSegments = buildTimedSegmentsFromWords(responseBody.words, audioDuration);
-    const segments = wordSegments.length > 0
-        ? wordSegments
-        : normalizeFallbackSegments(responseBody.segments || [], audioDuration);
+    const normalizedWords = normalizeTimedWords(responseBody.words, audioDuration);
+    const timedWords = normalizedWords.length > 0
+        ? normalizedWords
+        : expandSegmentsToTimedWords(responseBody.segments || [], audioDuration);
+    const shouldRefineWithAi = refineBlocksWithAi ?? (process.env.NODE_ENV !== 'test');
 
-    console.log(`[Whisper] Transcribed ${fileName}: words=${Array.isArray(responseBody.words) ? responseBody.words.length : 0}, rawSegments=${Array.isArray(responseBody.segments) ? responseBody.segments.length : 0}, finalBlocks=${segments.length}, duration=${audioDuration ?? 'unknown'}`);
+    let aiBlocks = null;
+    if (shouldRefineWithAi && process.env.OPENAI_API_KEY && timedWords.length > 0) {
+        try {
+            aiBlocks = await refineWordsIntoSemanticBlocks(timedWords, {
+                maxDurationSecs: audioDuration,
+                client: aiClient,
+            });
+        } catch (aiError) {
+            console.warn(`[Whisper] Semantic caption refinement failed; falling back to deterministic splitting: ${aiError.message}`);
+        }
+    }
+
+    const wordSegments = buildTimedSegmentsFromWords(responseBody.words, audioDuration);
+    const segments = aiBlocks && aiBlocks.length > 0
+        ? aiBlocks
+        : wordSegments.length > 0
+            ? wordSegments
+            : normalizeFallbackSegments(responseBody.segments || [], audioDuration);
+
+    console.log(`[Whisper] Transcribed ${fileName}: words=${Array.isArray(responseBody.words) ? responseBody.words.length : 0}, rawSegments=${Array.isArray(responseBody.segments) ? responseBody.segments.length : 0}, finalBlocks=${segments.length}, mode=${aiBlocks?.length ? 'ai' : 'deterministic'}, duration=${audioDuration ?? 'unknown'}`);
 
     const formattedLyrics = segments.length > 0
         ? segments
@@ -575,7 +805,9 @@ function generateFallbackSegmentsFromLyrics(rawLyrics, totalDurationSecs = 30) {
 
 module.exports = {
     buildTimedSegmentsFromWords,
+    chunkWordsForAi,
     DEFAULT_TRANSCRIPTION_MODEL,
+    expandSegmentsToTimedWords,
     splitLongFallbackSegment,
     formatLyricsDraft,
     generateFallbackSegmentsFromLyrics,
@@ -583,8 +815,11 @@ module.exports = {
     MAX_TRANSCRIPTION_BYTES,
     isPromptEcho,
     normalizeMimeType,
+    normalizeTimedWords,
+    refineWordsIntoSemanticBlocks,
     syncSongTranscriptionSegments,
     transcribeMedia,
     transcribeMediaBuffer,
+    validateSemanticBlockRanges,
 };
 

@@ -213,21 +213,18 @@ describe('generateScenePlan LLM integration & fallback', () => {
     const expectedLlmResponse = {
       scenes: [
         {
-          startTime: 0,
-          endTime: 12.5,
-          lyrics: 'Raise your head to the skies',
+          startBlock: 0,
+          endBlock: 0,
           visualPrompt: 'A vast sunrise sky over Singapore skyline.',
         },
         {
-          startTime: 12.5,
-          endTime: 15.5,
-          lyrics: "Cause tomorrow's here today",
+          startBlock: 1,
+          endBlock: 1,
           visualPrompt: 'Close up punchline hook shot of young performers.',
         },
         {
-          startTime: 15.5,
-          endTime: 28.0,
-          lyrics: 'Chorus 2 repeat section',
+          startBlock: 2,
+          endBlock: 2,
           visualPrompt: 'Close up punchline hook shot of young performers. Repeat of earlier scene for chorus continuity.',
         },
       ],
@@ -286,9 +283,8 @@ describe('generateScenePlan LLM integration & fallback', () => {
         message: {
           content: JSON.stringify({
             scenes: [{
-              startTime: 0,
-              endTime: 6.5,
-              lyrics: 'Singapore skyline at dusk',
+              startBlock: 0,
+              endBlock: 0,
               visualPrompt: 'Golden sunset reflecting across Marina Bay.',
             }],
           }),
@@ -332,9 +328,8 @@ describe('generateScenePlan LLM integration & fallback', () => {
           message: {
             content: JSON.stringify({
               scenes: [{
-                startTime: 0,
-                endTime: 6.5,
-                lyrics: 'Lanterns glowing over Chinatown',
+                startBlock: 0,
+                endBlock: 0,
                 visualPrompt: 'Warm red lanterns glowing along historic Chinatown streets.',
               }],
             }),
@@ -348,6 +343,125 @@ describe('generateScenePlan LLM integration & fallback', () => {
     expect(mockOpenAIInstance.chat.completions.create.mock.calls[0][0].model).toBe('gpt-6-luna')
     expect(mockOpenAIInstance.chat.completions.create.mock.calls[1][0].model).toBe('gpt-6.1-terra')
     expect(result[0].visualPrompt).toBe('Warm red lanterns glowing along historic Chinatown streets.')
+  })
+
+  it('groups caption blocks semantically using AI startBlock/endBlock ranges and preserves exact atomic blocks', async () => {
+    GenerationJob.findByPk.mockResolvedValue({ id: 'job-5', status: 'PROCESSING', save: jest.fn() })
+    Song.findByPk.mockResolvedValue({
+      id: 'song-5',
+      title: "You'll Be Okay",
+      artist: 'Artist',
+      transcriptionSegments: [
+        { id: 'b0', start: 0, end: 3.54, text: "you're feeling kind of down" },
+        { id: 'b1', start: 3.54, end: 7.24, text: 'from all of this emotions' },
+        { id: 'b2', start: 7.24, end: 10.68, text: "you're keeping inside" },
+        { id: 'b3', start: 10.68, end: 16.5, text: 'I stop living in your thoughts' },
+        { id: 'b4', start: 16.5, end: 20.4, text: 'what a sick emotion' },
+        { id: 'b5', start: 20.4, end: 24.88, text: 'keeping you up yeah' },
+        { id: 'b6', start: 24.88, end: 27.36, text: 'so you could be wrong' },
+      ],
+    })
+
+    mockOpenAIInstance.chat.completions.create.mockResolvedValue({
+      choices: [{
+        message: {
+          content: JSON.stringify({
+            scenes: [
+              { startBlock: 0, endBlock: 2, visualPrompt: 'Reflective evening room overlooking wet city lights.' },
+              { startBlock: 3, endBlock: 5, visualPrompt: 'Restless close-up montage with neon reflections.' },
+              { startBlock: 6, endBlock: 6, visualPrompt: 'Soft dawn light breaking through apartment curtains.' },
+            ],
+          }),
+        },
+      }],
+    })
+
+    const result = await generateScenePlan('job-5', 'song-5')
+
+    expect(result).toHaveLength(3)
+    expect(result[0]).toMatchObject({
+      startTime: 0,
+      endTime: 10.68,
+      lyrics: "you're feeling kind of down from all of this emotions you're keeping inside",
+    })
+    expect(result[0].blocks.map((b) => b.id)).toEqual(['b0', 'b1', 'b2'])
+
+    expect(result[1]).toMatchObject({
+      startTime: 10.68,
+      endTime: 24.88,
+      lyrics: 'I stop living in your thoughts what a sick emotion keeping you up yeah',
+    })
+    expect(result[1].blocks.map((b) => b.id)).toEqual(['b3', 'b4', 'b5'])
+
+    expect(result[2]).toMatchObject({
+      startTime: 24.88,
+      endTime: 27.36,
+      lyrics: 'so you could be wrong',
+    })
+    expect(result[2].blocks.map((b) => b.id)).toEqual(['b6'])
+  })
+
+  it('retries non-contiguous AI scene ranges and falls back to hook-aware blocks if still invalid', async () => {
+    GenerationJob.findByPk.mockResolvedValue({ id: 'job-6', status: 'PROCESSING', save: jest.fn() })
+    Song.findByPk.mockResolvedValue({
+      id: 'song-6',
+      title: 'Repair Test',
+      artist: 'Artist',
+      transcriptionSegments: [
+        { id: 'b0', start: 0, end: 3.5, text: 'First phrase line' },
+        { id: 'b1', start: 3.5, end: 7.0, text: 'Second phrase line' },
+        { id: 'b2', start: 7.0, end: 11.0, text: 'Third phrase line' },
+      ],
+    })
+
+    mockOpenAIInstance.chat.completions.create
+      .mockResolvedValueOnce({
+        choices: [{
+          message: {
+            content: JSON.stringify({
+              scenes: [
+                { startBlock: 0, endBlock: 0, visualPrompt: 'Scene one prompt.' },
+                { startBlock: 2, endBlock: 2, visualPrompt: 'Skipped block 1.' },
+              ],
+            }),
+          },
+        }],
+      })
+      .mockResolvedValueOnce({
+        choices: [{
+          message: {
+            content: JSON.stringify({
+              scenes: [
+                { startBlock: 0, endBlock: 1, visualPrompt: 'Merged opening scene.' },
+                { startBlock: 2, endBlock: 2, visualPrompt: 'Closing scene.' },
+              ],
+            }),
+          },
+        }],
+      })
+
+    const repaired = await generateScenePlan('job-6', 'song-6')
+    expect(mockOpenAIInstance.chat.completions.create).toHaveBeenCalledTimes(2)
+    expect(repaired).toHaveLength(2)
+    expect(repaired[0].startTime).toBe(0)
+    expect(repaired[0].endTime).toBe(7.0)
+    expect(repaired[1].startTime).toBe(7.0)
+    expect(repaired[1].endTime).toBe(11.0)
+
+    mockOpenAIInstance.chat.completions.create.mockResolvedValue({
+      choices: [{
+        message: {
+          content: JSON.stringify({
+            scenes: [{ startBlock: 0, endBlock: 0, visualPrompt: 'Incomplete coverage.' }],
+          }),
+        },
+      }],
+    })
+
+    const fallback = await generateScenePlan('job-6', 'song-6')
+    expect(fallback.length).toBeGreaterThan(0)
+    expect(fallback[0].startTime).toBe(0)
+    expect(fallback[fallback.length - 1].endTime).toBe(11.0)
   })
 })
 

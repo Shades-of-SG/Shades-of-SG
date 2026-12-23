@@ -212,6 +212,48 @@ const sanitizeLyrics = (raw) => {
   return cleaned.length > 0 ? cleaned : null
 }
 
+function scenePlanValidationError(message) {
+  const error = new Error(message)
+  error.name = 'ScenePlanValidationError'
+  return error
+}
+
+function validateScenePlanResponse(parsedData, blockCount) {
+  const rawScenes = parsedData?.scenes
+  if (!Array.isArray(rawScenes) || rawScenes.length === 0) {
+    throw scenePlanValidationError('Scene plan JSON must contain a non-empty "scenes" array.')
+  }
+
+  let expectedStart = 0
+  const validated = rawScenes.map((scene, idx) => {
+    const startBlock = scene?.startBlock
+    const endBlock = scene?.endBlock
+    const visualPrompt = typeof scene?.visualPrompt === 'string' ? scene.visualPrompt.trim() : ''
+
+    if (!Number.isInteger(startBlock) || !Number.isInteger(endBlock)) {
+      throw scenePlanValidationError(`Scene ${idx} must have integer startBlock and endBlock indices.`)
+    }
+    if (startBlock !== expectedStart) {
+      throw scenePlanValidationError(`Scene ${idx} must start at block ${expectedStart}, got ${startBlock}.`)
+    }
+    if (endBlock < startBlock || endBlock >= blockCount) {
+      throw scenePlanValidationError(`Scene ${idx} has out-of-range endBlock ${endBlock} (block count: ${blockCount}).`)
+    }
+    if (!visualPrompt) {
+      throw scenePlanValidationError(`Scene ${idx} must include a non-empty visualPrompt string.`)
+    }
+
+    expectedStart = endBlock + 1
+    return { startBlock, endBlock, visualPrompt }
+  })
+
+  if (expectedStart !== blockCount) {
+    throw scenePlanValidationError(`Scenes must cover through block ${blockCount - 1}, stopped at ${expectedStart - 1}.`)
+  }
+
+  return validated
+}
+
 async function generateScenePlan(jobId, songId) {
   try {
     const job = await GenerationJob.findByPk(jobId)
@@ -226,24 +268,25 @@ async function generateScenePlan(jobId, songId) {
     if (!song) throw new Error(`Song with ID ${songId} not found.`)
 
     let rawSegments = song.transcriptionSegments || []
-
     const mainHookString = song.title || ''
-    const preGroupedBlocks = buildHookAwareSceneBlocks(rawSegments, mainHookString)
-    console.log(`[aiScenePlanner] Pre-grouped ${rawSegments.length} raw segments into ${preGroupedBlocks.length} hook-aware scene blocks.`)
+    let finalScenes = []
 
-    let llmScenes = []
-
-    if (process.env.OPENAI_API_KEY && preGroupedBlocks.length > 0) {
+    if (process.env.OPENAI_API_KEY && rawSegments.length > 0) {
       try {
-        const systemPrompt = `You are an expert cinematic music video director.
-You are provided with ${preGroupedBlocks.length} PRE-PARTITIONED scene blocks.
-CRITICAL MANDATE: You MUST preserve the exact number (${preGroupedBlocks.length}) of scene blocks provided.
-DO NOT change the number of scenes, DO NOT alter the timestamps, and DO NOT split or merge the blocks.
-Your ONLY job is to write a detailed, cinematic image generation prompt (visualPrompt) for each provided block based on its lyrics and the song theme.
+        const systemPrompt = `You are an expert cinematic music video director and lyric editor.
+You are provided with ${rawSegments.length} numbered caption blocks (indices 0 to ${rawSegments.length - 1}).
+Your job is to BOTH:
+1. Group consecutive caption blocks into natural, semantically coherent visual scenes using inclusive index ranges ("startBlock" to "endBlock").
+2. Write a detailed, cinematic image generation prompt ("visualPrompt") for each scene based on its grouped lyrics and the song theme.
+
+GROUPING RULES:
+- SEMANTIC COMPLETENESS FIRST: NEVER split a sentence, clause, or coupled lyric thought across two scenes, and NEVER attach the start of a new thought (for example, "I stop") onto the end of the previous scene just to pad duration.
+- FLEXIBLE PACING: Target roughly 5-12 seconds per scene (usually 1-4 caption blocks). Isolate a punchy recurring hook or title refrain as its own ~2-4s scene when natural, and allow up to ~12-14s rather than cutting a phrase in half.
+- EXACT COVERAGE: Every caption block from 0 to ${rawSegments.length - 1} must be covered once in order: scenes[0].startBlock === 0, scenes[k].startBlock === scenes[k - 1].endBlock + 1, and scenes[last].endBlock === ${rawSegments.length - 1}.
 
 HOOK & CHORUS PROMPT REUSE RULE:
-- For repeated chorus scenes or repeating isolated hooks (e.g. "Cause tomorrow's here today"), write the detailed visual prompt for its FIRST occurrence.
-- For all subsequent repeats of that exact same hook or chorus scene, output the EXACT SAME visual prompt as the first occurrence, and append ' Repeat of earlier scene for chorus continuity.' to the end.
+- Group repeated chorus/hook blocks identically whenever possible.
+- For repeated chorus scenes or repeating isolated hooks, write the detailed visual prompt for the FIRST occurrence, and for subsequent repeats output the EXACT SAME visual prompt with ' Repeat of earlier scene for chorus continuity.' appended to the end.
 
 <project_context>
 Theme: ${song.theme || 'Singaporean Heritage'}
@@ -251,13 +294,12 @@ Focus: Singapore's rich heritage, community history, and local context.
 </project_context>
 
 <output_format>
-You must return ONLY a JSON object with a "scenes" array matching the exact count (${preGroupedBlocks.length}):
+Return ONLY a JSON object with a "scenes" array:
 {
   "scenes": [
     {
-      "startTime": <number, exact start time of the provided block>,
-      "endTime": <number, exact end time of the provided block>,
-      "lyrics": "<string, exact lyrics of the provided block>",
+      "startBlock": <integer, inclusive start block index>,
+      "endBlock": <integer, inclusive end block index>,
       "visualPrompt": "<string, detailed image generation prompt. NO NEWLINES>"
     }
   ]
@@ -266,9 +308,12 @@ CRITICAL SYNTAX: Never use literal newlines or line breaks inside string values.
 Return ONLY raw valid JSON. Do not wrap in markdown or code blocks.
 </output_format>`
 
-        const blocksStr = preGroupedBlocks.map((b, idx) =>
-          `Block ${idx + 1} [${b.startTime.toFixed(2)}s - ${b.endTime.toFixed(2)}s]: ${b.lyrics}`
-        ).join('\n')
+        const blocksStr = rawSegments.map((b, idx) => {
+          const bStart = Number(b.start ?? b.startTime ?? 0)
+          const bEnd = Number(b.end ?? b.endTime ?? bStart)
+          const bText = (b.text || b.lyrics || '').trim()
+          return `Block ${idx} [${bStart.toFixed(2)}s - ${bEnd.toFixed(2)}s]: ${bText}`
+        }).join('\n')
 
         const userMessage = `Title: ${song.title}
 Artist: ${song.artist}
@@ -276,41 +321,36 @@ Theme: ${song.theme || 'N/A'}
 Full Track Lyrics:
 ${song.rawLyrics || song.lyrics || 'No lyrics provided.'}
 
-Pre-Partitioned Scene Blocks (DO NOT MODIFY COUNT OR BOUNDARIES):
+Caption Blocks (0 to ${rawSegments.length - 1}):
 ${blocksStr}`
 
-        const parsedData = await requestOpenAiJson({
+        const validatedScenes = await requestOpenAiJson({
           purpose: 'scene plan generation',
           system: systemPrompt,
           user: userMessage,
           temperature: 0.2,
           maxTokens: 8192,
+          validate: (parsed) => validateScenePlanResponse(parsed, rawSegments.length),
         })
 
-        if (parsedData?.scenes && Array.isArray(parsedData.scenes) && parsedData.scenes.length > 0) {
-          llmScenes = parsedData.scenes
-        }
+        finalScenes = validatedScenes.map((scene) => {
+          const group = rawSegments.slice(scene.startBlock, scene.endBlock + 1)
+          const fallbackLyrics = group.map((g) => (g.text || g.lyrics || '').trim()).filter(Boolean).join(' ')
+          return {
+            ...createSceneFromGroup(group),
+            visualPrompt: scene.visualPrompt.trim() || buildDefaultVisualPrompt(song, fallbackLyrics),
+          }
+        })
+        console.log(`[aiScenePlanner] LLM grouped ${rawSegments.length} caption blocks into ${finalScenes.length} semantic scenes.`)
       } catch (llmError) {
-        console.warn(`[aiScenePlanner] LLM prompt generation failed. Falling back to preGroupedBlocks:`, llmError.message)
+        console.warn(`[aiScenePlanner] LLM scene grouping failed. Falling back to hook-aware deterministic blocks:`, llmError.message)
       }
     }
 
-    let finalScenes = []
-    if (llmScenes && llmScenes.length === preGroupedBlocks.length) {
-      console.log(`[aiScenePlanner] LLM successfully annotated ${llmScenes.length} natural scene blocks.`)
-      finalScenes = preGroupedBlocks.map((block, idx) => ({
-        ...block,
-        visualPrompt: llmScenes[idx]?.visualPrompt || buildDefaultVisualPrompt(song, block.lyrics),
-      }))
-    } else if (llmScenes && llmScenes.length > 0) {
-      console.warn(`[aiScenePlanner] LLM returned ${llmScenes.length} scenes instead of expected ${preGroupedBlocks.length}. Attaching LLM prompts to pre-grouped block boundaries.`)
-      finalScenes = preGroupedBlocks.map((block, idx) => ({
-        ...block,
-        visualPrompt: llmScenes[idx]?.visualPrompt || buildDefaultVisualPrompt(song, block.lyrics),
-      }))
-    } else {
-      console.warn(`[aiScenePlanner] LLM returned no valid scenes or API key missing. Using preGroupedBlocks fallback.`)
-      finalScenes = preGroupedBlocks.length > 0 ? preGroupedBlocks : buildDeterministicSceneBlocks(rawSegments)
+    if (finalScenes.length === 0) {
+      const fallbackBlocks = buildHookAwareSceneBlocks(rawSegments, mainHookString)
+      console.warn(`[aiScenePlanner] Using deterministic scene block fallback (${fallbackBlocks.length} scenes).`)
+      finalScenes = fallbackBlocks.length > 0 ? fallbackBlocks : buildDeterministicSceneBlocks(rawSegments)
     }
 
     // Map to final SceneSegment model objects
@@ -385,4 +425,5 @@ module.exports = {
   buildHookAwareSceneBlocks,
   buildDeterministicSceneBlocks,
   groupSegmentsByTargetDuration,
+  validateScenePlanResponse,
 }
