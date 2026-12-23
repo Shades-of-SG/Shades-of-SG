@@ -2127,6 +2127,7 @@
   border-radius: 16px;
   display: grid;
   gap: 1rem;
+  min-width: 0;
   padding: 1.25rem;
 }
 
@@ -2143,9 +2144,23 @@
 }
 
 .gp-status-card__title {
+  align-items: center;
   color: #f8fafc;
+  display: inline-flex;
   font-size: 1.08rem;
+  gap: 0.6rem;
   margin: 0;
+  min-width: 0;
+}
+
+.gp-status-card__title h2 {
+  font-size: inherit;
+  margin: 0;
+}
+
+.gp-status-card__title svg {
+  display: block;
+  flex-shrink: 0;
 }
 
 .gp-status-card__body {
@@ -2154,14 +2169,24 @@
 }
 
 .gp-status-tag {
+  align-items: center;
   background: #1e293b;
   border: 1px solid rgba(139, 92, 246, 0.38);
   border-radius: 999px;
   color: #ddd6fe;
+  display: inline-flex;
   font-family: var(--font-mono, 'IBM Plex Mono', monospace);
   font-size: 0.78rem;
   font-weight: 700;
+  gap: 0.35rem;
+  line-height: 1;
   padding: 0.35rem 0.75rem;
+  white-space: nowrap;
+}
+
+.gp-status-tag svg {
+  display: block;
+  flex-shrink: 0;
 }
 
 .gp-processing-copy,
@@ -2239,6 +2264,17 @@
   margin: 0;
 }
 
+.gp-completed-box__title {
+  align-items: center;
+  display: inline-flex;
+  gap: 0.5rem;
+}
+
+.gp-completed-box__title svg {
+  display: block;
+  flex-shrink: 0;
+}
+
 .gp-completed-box__actions {
   display: flex;
   flex-wrap: wrap;
@@ -2285,6 +2321,7 @@
 .gp-phases-stack {
   display: grid;
   gap: 1rem;
+  min-width: 0;
 }
 
 .gp-phase-header {
@@ -2306,20 +2343,38 @@
 .gp-phase-header__title {
   align-items: center;
   display: inline-flex;
+  flex-wrap: wrap;
   font-size: 1rem;
   font-weight: 700;
   gap: 0.6rem;
+  min-width: 0;
+}
+
+.gp-phase-header__title > svg {
+  display: block;
+  flex-shrink: 0;
 }
 
 .gp-phase-header__toggle {
+  align-items: center;
   color: #a78bfa;
+  display: inline-flex;
   flex: 0 0 auto;
+  gap: 0.3rem;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.gp-phase-header__toggle svg {
+  display: block;
+  flex-shrink: 0;
 }
 
 .gp-phase-body {
   border-top: 1px solid rgba(255, 255, 255, 0.08);
   display: grid;
   gap: 0.9rem;
+  min-width: 0;
   padding-top: 0.9rem;
 }
 
@@ -2408,6 +2463,7 @@
   border-radius: 14px;
   display: grid;
   gap: 0.85rem;
+  min-width: 0;
   padding: 1rem;
   transition: border-color 140ms ease;
 }
@@ -3738,6 +3794,7 @@
   .site-footer,
   .navbar {
     max-width: 100%;
+    min-width: 0;
     width: 100%;
   }
 
@@ -4063,7 +4120,12 @@
   }
 
   .landing-page .carousel-item {
-    flex: 0 0 82%;
+    flex: 0 0 clamp(18rem, 45dvw, 28rem);
+    max-width: 100%;
+  }
+
+  .landing-page .song-card.song-card--featured .song-art {
+    max-height: clamp(160px, 22dvw, 280px);
   }
 
   .landing-page .landing-cta {
@@ -4085,10 +4147,44 @@
   }
 
   .songs-featured-layout,
-  .songs-featured-primary,
   .songs-catalogue-layout {
     gap: 1.25rem;
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  .songs-featured-primary,
+  .songs-featured-layout:not(:has(.songs-recommendations)) .songs-featured-primary {
+    align-items: stretch;
+    gap: 0;
+    grid-template-columns: clamp(13rem, 38dvw, 24rem) minmax(0, 1fr);
+    min-height: 0;
+  }
+
+  .songs-featured-primary__art {
+    aspect-ratio: 16 / 10;
+    height: 100%;
+    max-height: clamp(180px, 24dvw, 320px);
+  }
+
+  .songs-recommendations {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-rows: auto;
+  }
+
+  .song-preview-panel {
+    display: grid;
+    grid-template-columns: clamp(13rem, 36dvw, 24rem) minmax(0, 1fr);
+  }
+
+  .song-preview-panel__topline {
+    grid-column: 1 / -1;
+  }
+
+  .song-preview-media {
+    align-self: stretch;
+    aspect-ratio: 16 / 9;
+    max-height: clamp(180px, 24dvw, 320px);
+    min-height: 0;
   }
 
   .songs-filter-controls {
@@ -4135,6 +4231,10 @@
   .song-experience-layout {
     gap: 1.5rem;
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  .custom-video-player__stage {
+    max-height: calc(var(--holobox-stage-h, 60dvh) * 0.56);
   }
 
   .custom-video-player__controls {
@@ -4446,10 +4546,22 @@
 
   /* ---- Page: Rhythm Results & Leaderboard ---- */
   .result-hero,
-  .result-content-grid,
-  .result-song-summary {
+  .result-content-grid {
     gap: 1.25rem;
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  .result-song-summary {
+    align-items: center;
+    gap: 1rem;
+    grid-template-columns: clamp(92px, 11dvw, 144px) minmax(0, 1fr);
+  }
+
+  .result-thumbnail {
+    aspect-ratio: 1;
+    max-height: clamp(92px, 11dvw, 144px);
+    max-width: clamp(92px, 11dvw, 144px);
+    width: 100%;
   }
 
   .result-actions,
@@ -5492,6 +5604,10 @@
   .creator-profile-stats,
   .creator-profile-song-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .creator-profile-song-card__art {
+    max-height: clamp(160px, 24dvw, 280px);
   }
 
   .creator-page .stats-grid:not(.stats-grid--two-col) {
@@ -7319,6 +7435,38 @@
 
     .holobox-poster-cta:active {
       transform: none;
+    }
+  }
+
+  @media (max-width: 640px) {
+    .landing-page .carousel-item {
+      flex: 0 0 85%;
+    }
+
+    .songs-featured-primary,
+    .songs-featured-layout:not(:has(.songs-recommendations)) .songs-featured-primary,
+    .song-preview-panel {
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    .songs-featured-primary__art,
+    .song-preview-media {
+      aspect-ratio: 16 / 9;
+      max-height: 220px;
+    }
+
+    .songs-recommendations {
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    .result-song-summary {
+      align-items: start;
+      grid-template-columns: 88px minmax(0, 1fr);
+    }
+
+    .result-thumbnail {
+      max-height: 88px;
+      max-width: 88px;
     }
   }
 }

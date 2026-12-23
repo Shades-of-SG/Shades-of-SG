@@ -210,6 +210,14 @@
   grid-template-columns: minmax(0, 1.65fr) minmax(280px, 0.85fr);
 }
 
+.songs-featured-layout:not(:has(.songs-recommendations)) {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.songs-featured-layout:not(:has(.songs-recommendations)) .songs-featured-primary {
+  grid-template-columns: minmax(260px, 380px) minmax(0, 1fr);
+}
+
 .songs-featured-primary {
   background: #1e293b;
   border: 1px solid rgba(255, 255, 255, 0.12);
@@ -228,9 +236,16 @@
   overflow: hidden;
 }
 
+.songs-featured-primary__art {
+  aspect-ratio: 16 / 10;
+  height: 100%;
+  max-height: 290px;
+}
+
 .songs-featured-primary__art img,
 .songs-recommendation-card__art img,
 .songs-artwork-fallback {
+  display: block;
   height: 100%;
   object-fit: cover;
   width: 100%;
@@ -810,8 +825,9 @@
   .songs-header-art__notes svg:nth-child(1),
   .songs-header-art__notes svg:nth-child(2) { display: none; }
   .songs-featured-zone { border-radius: 16px; padding: 16px; }
-  .songs-featured-primary { grid-template-columns: minmax(0, 1fr); }
-  .songs-featured-primary__art { aspect-ratio: 16 / 9; }
+  .songs-featured-primary,
+  .songs-featured-layout:not(:has(.songs-recommendations)) .songs-featured-primary { grid-template-columns: minmax(0, 1fr); }
+  .songs-featured-primary__art { aspect-ratio: 16 / 9; max-height: 220px; }
   .songs-featured-primary__content { padding: 18px; }
   .songs-recommendations { grid-template-columns: minmax(0, 1fr); }
   .songs-recommendation-card { grid-template-columns: 84px minmax(0, 1fr) auto; min-height: 96px; }

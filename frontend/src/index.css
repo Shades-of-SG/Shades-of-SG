@@ -115,6 +115,10 @@ button {
   font: inherit;
 }
 
+:where(img) {
+  max-width: 100%;
+}
+
 #root {
   min-height: 100dvh;
 }

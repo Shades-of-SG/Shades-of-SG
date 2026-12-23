@@ -4402,6 +4402,7 @@ h1 {
   display: grid;
   gap: clamp(18px, 3vw, 34px);
   grid-template-columns: minmax(0, 0.9fr) minmax(360px, 1.1fr);
+  min-width: 0;
   padding-bottom: clamp(18px, 2.2vw, 24px);
   position: relative;
 }
@@ -4500,6 +4501,7 @@ h1 {
   display: grid;
   gap: 15px;
   grid-template-columns: 120px minmax(0, 1fr);
+  min-width: 0;
   padding: 14px;
 }
 
@@ -4510,11 +4512,17 @@ h1 {
 }
 
 .result-thumbnail {
+  aspect-ratio: 1;
   border-radius: 13px;
+  max-height: 144px;
+  max-width: 144px;
   min-width: 0;
+  overflow: hidden;
+  width: 100%;
 }
 
 .result-thumbnail img {
+  display: block;
   height: 100%;
   object-fit: cover;
   width: 100%;
