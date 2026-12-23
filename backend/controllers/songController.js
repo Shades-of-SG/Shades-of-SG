@@ -10,6 +10,7 @@ const { getSongPublishMissing } = require('../services/songPublishingService');
 const { formatSongSectionsLyrics } = require('../services/songSectionService');
 const { syncSongTranscriptionSegments } = require('../services/transcriptionService');
 const { assembleVideo } = require('../services/videoAssembler');
+const { isPlaceholderLyric, normalizeBlocks, propagateChorusBlocks } = require('../utils/sceneBlocks');
 const { paginated, parsePagination } = require('../utils/pagination');
 
 const SONG_STATUSES = new Set(['DRAFT', 'GENERATING', 'READY', 'PUBLISHED', 'ARCHIVED']);
@@ -92,9 +93,20 @@ async function useUploadedMediaAsVideo(song) {
 async function reconcileCompletedGeneration(song, latestJob) {
     if (latestJob?.status === 'COMPLETED') {
         if (!song.videoUrl || song.videoUrl === song.audioUrl) {
+            if (!song.audioUrl) return song;
+            const segmentWithFrame = await SceneSegment.findOne({
+                where: { songId: song.id },
+                include: [{ model: GeneratedFrame, as: 'generatedFrames', required: true }],
+            });
+            if (!segmentWithFrame) return song;
             try {
                 console.log(`[reconcileCompletedGeneration] Re-assembling video for completed job ${latestJob.id}...`);
-                const assembleResult = await assembleVideo(latestJob.id, song.id);
+                const assembleResult = await assembleVideo(latestJob.id, song.id, {
+                    burnCaptions: false,
+                    persistVideoUrl: true,
+                    allowCompleted: true,
+                    mutateJobStatus: false,
+                });
                 if (assembleResult?.videoUrl) {
                     await song.update({ videoUrl: assembleResult.videoUrl, status: 'READY' });
                 }
@@ -852,7 +864,7 @@ async function generateTrivia(req, res, next) {
 async function updateSegmentLyrics(req, res, next) {
     try {
         const { id: songId, segmentId } = req.params;
-        const { lyrics } = req.body;
+        const { lyrics, blocks } = req.body;
 
         const song = await Song.findOne({
             where: { id: songId, creatorId: req.authUserRecord.id },
@@ -872,7 +884,17 @@ async function updateSegmentLyrics(req, res, next) {
             throw err;
         }
 
-        segment.lyrics = typeof lyrics === 'string' ? lyrics.trim() : segment.lyrics;
+        if (Array.isArray(blocks)) {
+            const normalizedBlocks = normalizeBlocks(blocks, segment.startTime, segment.endTime);
+            segment.blocks = normalizedBlocks;
+            segment.changed('blocks', true);
+            const joinedFromBlocks = normalizedBlocks.map((b) => b.text).filter(Boolean).join('\n');
+            segment.lyrics = typeof lyrics === 'string' && lyrics.trim() ? lyrics.trim() : joinedFromBlocks;
+        } else if (typeof lyrics === 'string') {
+            segment.lyrics = lyrics.trim();
+            segment.blocks = propagateChorusBlocks(segment, [], segment.lyrics);
+            segment.changed('blocks', true);
+        }
         await segment.save();
 
         // Re-compile rawLyrics on Song & sync transcriptionSegments
@@ -880,20 +902,27 @@ async function updateSegmentLyrics(req, res, next) {
             where: { songId },
             order: [['startTime', 'ASC']],
         });
-        const compiledLyrics = allSegments.map(s => s.lyrics).filter(Boolean).join('\n');
+        const compiledLyrics = allSegments
+            .map((s) => s.lyrics)
+            .filter((text) => !isPlaceholderLyric(text))
+            .join('\n');
         if (compiledLyrics) {
             song.rawLyrics = compiledLyrics;
             await song.save();
         }
-        await syncSongTranscriptionSegments(songId);
+        const transcriptionSegments = await syncSongTranscriptionSegments(songId);
 
         return res.json({
             success: true,
             segment: {
                 id: segment.id,
                 lyrics: segment.lyrics,
+                blocks: segment.blocks,
                 visualPrompt: segment.visualPrompt,
+                startTime: segment.startTime,
+                endTime: segment.endTime,
             },
+            transcriptionSegments,
         });
     } catch (error) { return next(error); }
 }

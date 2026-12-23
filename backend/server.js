@@ -22,6 +22,7 @@ const instrumentPlaygroundRouter = require('./routes/instrumentPlayground');
 const instrumentsRouter = require('./routes/instruments');
 const { seedAdminAccount } = require('./services/authService');
 const { seedDefaultInstruments } = require('./services/instrumentService');
+const { ensureSceneSegmentSchema } = require('./services/schemaService');
 const { GenerationJob, Song } = require('./models');
 
 const app = express();
@@ -148,6 +149,11 @@ async function connectWithRetry(maxAttempts = 5, delayMs = 3000) {
 async function startServer() {
     try {
         await connectWithRetry();
+        try {
+            await ensureSceneSegmentSchema(sequelize);
+        } catch (e) {
+            console.warn('[Startup] ensureSceneSegmentSchema skipped:', e.message);
+        }
         await seedAdminAccount();
         try {
             await seedDefaultInstruments();

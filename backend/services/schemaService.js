@@ -189,11 +189,25 @@ async function ensureGameScoreSchema(sequelize) {
     }
 }
 
+async function ensureSceneSegmentSchema(sequelize) {
+    const queryInterface = sequelize.getQueryInterface();
+    const columns = await queryInterface.describeTable('scene_segments');
+
+    if (!columns.blocks) {
+        await queryInterface.addColumn('scene_segments', 'blocks', {
+            allowNull: false,
+            defaultValue: [],
+            type: DataTypes.JSON,
+        });
+    }
+}
+
 module.exports = {
     ensureGameScoreSchema,
     ensureGenerationJobSchema,
     ensureGuestReflectionSchema,
     ensureReflectionModerationSchema,
+    ensureSceneSegmentSchema,
     ensureSongSchema,
     ensureRhythmBeatmapSchema,
     ensureSongMediaSchema,

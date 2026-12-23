@@ -9,6 +9,7 @@ ffmpeg.setFfmpegPath(ffmpegPath)
 
 const { GenerationJob, Song, SceneSegment, GeneratedFrame } = require('../models')
 const aiStorageService = require('./aiStorageService')
+const { buildSrtFromSegments } = require('../utils/sceneBlocks')
 
 // --- Helper Functions ---
 
@@ -31,23 +32,16 @@ async function downloadFile(url, destPath) {
 }
 
 /**
- * Formats seconds into SRT timestamp format (HH:MM:SS,mmm)
- */
-function formatSrtTime(seconds) {
-  const date = new Date(seconds * 1000)
-  const hh = String(date.getUTCHours()).padStart(2, '0')
-  const mm = String(date.getUTCMinutes()).padStart(2, '0')
-  const ss = String(date.getUTCSeconds()).padStart(2, '0')
-  const ms = String(date.getUTCMilliseconds()).padStart(3, '0')
-  return `${hh}:${mm}:${ss},${ms}`
-}
-
-/**
  * Escapes a file path specifically for FFmpeg's subtitles filter
  * (Crucial for Windows paths where C:\ looks like an escape sequence)
  */
 function escapePathForFFmpeg(filePath) {
-  return filePath.replace(/\\/g, '/').replace(/:/g, '\\:')
+  return String(filePath || '')
+    .replace(/\\/g, '/')
+    .replace(/:/g, '\\:')
+    .replace(/'/g, "\\'")
+    .replace(/\[/g, '\\[')
+    .replace(/\]/g, '\\]')
 }
 
 /**
@@ -69,11 +63,22 @@ async function cleanupFiles(filePaths) {
 
 /**
  * Assembles a final MP4 video from generated scene images, audio, and lyrics.
- * * @param {number} jobId - The ID of the GenerationJob
- * @param {number} songId - The ID of the corresponding Song
- * @param {boolean} burnCaptions - Whether to hard-burn subtitles into the MP4. Defaults to false.
+ * @param {number|string} jobId - The ID of the GenerationJob
+ * @param {number|string} songId - The ID of the corresponding Song
+ * @param {boolean|{burnCaptions?: boolean, persistVideoUrl?: boolean, allowCompleted?: boolean, mutateJobStatus?: boolean}} [burnCaptionsOrOptions=false]
  */
-async function assembleVideo(jobId, songId, burnCaptions = false) {
+async function assembleVideo(jobId, songId, burnCaptionsOrOptions = false) {
+  const options = typeof burnCaptionsOrOptions === 'object' && burnCaptionsOrOptions !== null
+    ? burnCaptionsOrOptions
+    : { burnCaptions: Boolean(burnCaptionsOrOptions) }
+
+  const {
+    burnCaptions = false,
+    persistVideoUrl = true,
+    allowCompleted = false,
+    mutateJobStatus = true,
+  } = options
+
   const tempDir = path.join(__dirname, '..', 'storage', 'temp')
   const filesToCleanup = []
 
@@ -88,7 +93,8 @@ async function assembleVideo(jobId, songId, burnCaptions = false) {
     // 2. Database Fetching
     job = await GenerationJob.findByPk(jobId)
     if (!job) throw new Error(`GenerationJob ${jobId} not found`)
-    if (job.status !== 'PROCESSING') {
+    const isValidStatus = job.status === 'PROCESSING' || (allowCompleted && job.status === 'COMPLETED')
+    if (!isValidStatus) {
       throw new Error(`GenerationJob ${jobId} is not in PROCESSING state`)
     }
 
@@ -159,43 +165,31 @@ async function assembleVideo(jobId, songId, burnCaptions = false) {
       await downloadFile(segmentImageUrl, imgPath)
       localImagePaths.push(imgPath)
 
-      // Calculate duration for this segment (default to 5 seconds for the last segment)
-      const nextTimestamp = segments[i + 1]
-        ? segments[i + 1].startTime
-        : segment.startTime + 5
-      segment.duration = Math.max(0, nextTimestamp - segment.startTime)
-    }
-
-    // 4. SRT Subtitle Generation
-    const srtPath = path.join(tempDir, `${jobId}.srt`)
-    filesToCleanup.push(srtPath)
-    let srtContent = ''
-    let srtIndex = 1
-
-    for (let i = 0; i < segments.length; i++) {
-      const segment = segments[i]
-      const lyrics = (segment.lyrics || '').trim()
-      if (!lyrics) continue // Skip empty subtitle blocks
-
-      let startSeconds = segment.startTime
-      if (i === 0 && startSeconds > 0) {
-        startSeconds = 0
+      // Calculate duration for this segment using next scene start, song duration, or segment.endTime
+      const segStart = Number(segment.startTime) || 0
+      if (segments[i + 1]) {
+        segment.duration = Math.max(0.1, Number(segments[i + 1].startTime) - segStart)
+      } else {
+        const songDur = Number(song.durationSecs)
+        const segEnd = Number(segment.endTime)
+        const targetEnd = Number.isFinite(songDur) && songDur > segStart
+          ? songDur
+          : Number.isFinite(segEnd) && segEnd > segStart
+          ? segEnd
+          : segStart + 5
+        segment.duration = Math.max(0.5, targetEnd - segStart)
       }
-
-      const startTime = formatSrtTime(startSeconds)
-      const endTime = formatSrtTime(segment.startTime + segment.duration)
-
-      // SRT format:
-      // Index \n Start --> End \n Text \n\n
-      srtContent += `${srtIndex}\n`
-      srtContent += `${startTime} --> ${endTime}\n`
-      srtContent += `${lyrics}\n\n`
-      srtIndex++
     }
 
-    // CRITICAL: Strip any leading/trailing whitespace so the file starts exactly with '1'
-    srtContent = srtContent.trim()
-    await fs.promises.writeFile(srtPath, srtContent, 'utf8')
+    // 4. SRT Subtitle Generation (atomic timed blocks -> transcriptionSegments -> scene fallback)
+    const srtContent = buildSrtFromSegments(segments, song.transcriptionSegments, song.durationSecs)
+    const srtPath = path.join(tempDir, `${jobId}.srt`)
+    const hasSubtitles = Boolean(burnCaptions && srtContent.trim().length > 0)
+
+    if (hasSubtitles) {
+      filesToCleanup.push(srtPath)
+      await fs.promises.writeFile(srtPath, srtContent, 'utf8')
+    }
 
     // 5. Create Concat Demuxer File for FFmpeg (To stitch images based on durations)
     const concatPath = path.join(tempDir, `concat_${jobId}.txt`)
@@ -224,16 +218,16 @@ async function assembleVideo(jobId, songId, burnCaptions = false) {
     const escapedSrtPath = escapePathForFFmpeg(srtPath)
 
     const outputOptions = [
-      '-c:v libx264',
-      '-r 30',
-      '-pix_fmt yuv420p',
-      '-c:a aac',
-      '-b:a 192k',
+      '-c:v', 'libx264',
+      '-r', '30',
+      '-pix_fmt', 'yuv420p',
+      '-c:a', 'aac',
+      '-b:a', '192k',
       '-shortest', // End video when the shortest stream (usually audio) ends
-    ];
+    ]
 
-    if (burnCaptions) {
-      outputOptions.push(`-vf subtitles='${escapedSrtPath}'`);
+    if (hasSubtitles) {
+      outputOptions.push('-vf', `subtitles=filename='${escapedSrtPath}'`)
     }
 
     await new Promise((resolve, reject) => {
@@ -252,9 +246,11 @@ async function assembleVideo(jobId, songId, burnCaptions = false) {
     // 7. Storage Handoff (Upload to Cloudinary)
     const uploadResult = await aiStorageService.uploadCompiledVideo(finalMp4Path, jobId)
 
-    // 8. Database Saving. The controller owns the job lifecycle transition.
-    song.videoUrl = uploadResult
-    await song.save()
+    // 8. Database Saving. Only persist clean unburned videoUrl onto Song unless explicitly requested.
+    if (persistVideoUrl) {
+      song.videoUrl = uploadResult
+      await song.save()
+    }
 
     // 9. Phase 5: The Cleanup Crew
     await cleanupFiles(filesToCleanup)
@@ -263,10 +259,11 @@ async function assembleVideo(jobId, songId, burnCaptions = false) {
       success: true,
       jobId,
       videoUrl: uploadResult,
+      burnCaptions: Boolean(burnCaptions),
     }
   } catch (error) {
     // Graceful Failures (Error Boundary)
-    if (job) {
+    if (job && mutateJobStatus) {
       job.status = 'FAILED'
       job.errorMessage = error.message
       await job

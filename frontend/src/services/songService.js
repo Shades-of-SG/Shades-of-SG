@@ -240,9 +240,12 @@ export function sendAssistantCommand(jobId, payload, token) {
  * PUT /api/songs/:songId/segment/:segmentId
  * Updates only the lyrics for a specific SceneSegment without regenerating frames.
  */
-export function updateSegmentLyrics(songId, segmentId, lyrics, token) {
+export function updateSegmentLyrics(songId, segmentId, lyrics, token, blocks) {
   return request(`/songs/${encodeURIComponent(songId)}/segment/${encodeURIComponent(segmentId)}`, {
-    body: JSON.stringify({ lyrics }),
+    body: JSON.stringify({
+      lyrics,
+      ...(Array.isArray(blocks) ? { blocks } : {}),
+    }),
     headers: { 'Content-Type': 'application/json' },
     method: 'PUT',
     token,

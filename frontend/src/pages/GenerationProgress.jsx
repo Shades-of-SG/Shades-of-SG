@@ -42,16 +42,36 @@ Implement logs view.
 // Scene Block Editor Sub-Component
 // ─────────────────────────────────────────
 
+function normalizeSegmentsForEditor(rawSegments) {
+  return (Array.isArray(rawSegments) ? rawSegments : []).map((seg, i) => {
+    const rawStart = Number(seg?.start ?? seg?.startTime ?? 0)
+    const start = Number.isFinite(rawStart) ? rawStart : 0
+    const rawEnd = Number(seg?.end ?? seg?.endTime ?? start)
+    const end = Number.isFinite(rawEnd) ? Math.max(start, rawEnd) : start
+    const text = String(seg?.text ?? seg?.lyrics ?? '').trim()
+    return {
+      ...seg,
+      id: seg?.id || `seg-${i}-${start}-${end}`,
+      start,
+      end,
+      startTime: start,
+      endTime: end,
+      text,
+      _key: `seg-${i}-${start}-${end}`,
+    }
+  })
+}
+
 function SceneBlockEditor({ scenes: initialScenes, segments: initialSegments, songId, jobId, token, onConfirmed, onConfirming }) {
   const [editingScenes, setEditingScenes] = useState(() => {
-    const segments = (initialSegments || []).map((seg, i) => ({ ...seg, _key: `seg-${i}-${Date.now()}` }))
+    const segments = normalizeSegmentsForEditor(initialSegments)
     const scenes = initialScenes.map((s, i) => ({
-      _key: `scene-${i}-${Date.now()}`,
-      startTime: s.startTime,
-      endTime: s.endTime,
+      _key: `scene-${i}-${s.startTime ?? 0}-${s.endTime ?? 0}`,
+      startTime: Number(s.startTime ?? 0),
+      endTime: Number(s.endTime ?? s.startTime ?? 0),
       lyrics: s.lyrics || '',
       visualPrompt: s.visualPrompt || '',
-      blocks: s.blocks || [],
+      blocks: Array.isArray(s.blocks) ? s.blocks : [],
       pills: [],
     }))
 
@@ -85,13 +105,17 @@ function SceneBlockEditor({ scenes: initialScenes, segments: initialSegments, so
       if (unassigned.length > 0) {
         scenes[scenes.length - 1].pills = [...scenes[scenes.length - 1].pills, ...unassigned]
       }
+    } else if (scenes.length > 0) {
+      scenes.forEach((scene) => {
+        if (scene.blocks.length > 0) {
+          scene.pills = normalizeSegmentsForEditor(scene.blocks)
+        }
+      })
     }
 
     return scenes
   })
-  const [editingSegments, setEditingSegments] = useState(() =>
-    (initialSegments || []).map((seg, i) => ({ ...seg, _key: `seg-${i}-${Date.now()}` }))
-  )
+  const [editingSegments, setEditingSegments] = useState(() => normalizeSegmentsForEditor(initialSegments))
   const [editingPillKey, setEditingPillKey] = useState(null)
   const [editingPillText, setEditingPillText] = useState('')
   const [regeneratingIdx, setRegeneratingIdx] = useState(null)
@@ -136,8 +160,8 @@ function SceneBlockEditor({ scenes: initialScenes, segments: initialSegments, so
   const recalcTimes = useCallback((scenes) => {
     const updated = scenes.map(scene => {
       if (scene.pills.length === 0) return scene
-      const starts = scene.pills.map(p => p.start)
-      const ends = scene.pills.map(p => p.end)
+      const starts = scene.pills.map(p => Number(p.start ?? p.startTime ?? 0))
+      const ends = scene.pills.map(p => Number(p.end ?? p.endTime ?? p.start ?? p.startTime ?? 0))
       return { ...scene, startTime: Math.min(...starts), endTime: Math.max(...ends) }
     })
     return syncChorusPrompts(updated)
@@ -155,7 +179,9 @@ function SceneBlockEditor({ scenes: initialScenes, segments: initialSegments, so
           const pill = prev[fromSceneIdx].pills.find(p => p._key === pillKey)
           if (!pill) return scene
           // Insert in time order
-          const newPills = [...scene.pills, pill].sort((a, b) => a.start - b.start)
+          const newPills = [...scene.pills, pill].sort(
+            (a, b) => Number(a.start ?? a.startTime ?? 0) - Number(b.start ?? b.startTime ?? 0)
+          )
           return { ...scene, pills: newPills }
         }
         return scene
@@ -303,21 +329,53 @@ function SceneBlockEditor({ scenes: initialScenes, segments: initialSegments, so
 
   // ─── Confirm & Send ───
   const handleConfirm = async () => {
-    const hasEmptyPrompt = editingScenes.some(s => !s.visualPrompt || !s.visualPrompt.trim())
+    const validScenes = editingScenes.filter((scene) => {
+      const hasPills = scene.pills.length > 0
+      const hasDuration = Number(scene.endTime) > Number(scene.startTime)
+      const hasPrompt = Boolean(scene.visualPrompt && scene.visualPrompt.trim())
+      const hasLyrics = Boolean(scene.lyrics && scene.lyrics.trim())
+      return hasPills || hasDuration || hasPrompt || hasLyrics
+    })
+
+    if (validScenes.length === 0) {
+      alert('Please keep at least one scene with timing or lyrics before confirming.')
+      return
+    }
+
+    const hasEmptyPrompt = validScenes.some(s => !s.visualPrompt || !s.visualPrompt.trim())
     setIsGeneratingMissing(hasEmptyPrompt)
     setConfirming(true)
     if (onConfirming) onConfirming(true)
     try {
-      const scenesPayload = editingScenes.map(scene => ({
-        start_time: scene.startTime,
-        end_time: scene.endTime,
-        lyrics: scene.pills.map(p => p.text).join(' ') || scene.lyrics,
-        visual_prompt: scene.visualPrompt,
-      }))
+      const scenesPayload = validScenes.map(scene => {
+        const blocks = scene.pills
+          .map((p, idx) => {
+            const pStart = Number(p.start ?? p.startTime ?? scene.startTime ?? 0)
+            const pEnd = Number(p.end ?? p.endTime ?? scene.endTime ?? pStart)
+            return {
+              id: p.id || `block_${idx}_${pStart}_${pEnd}`,
+              startTime: pStart,
+              endTime: Math.max(pStart, pEnd),
+              text: String(p.text || '').trim(),
+            }
+          })
+          .filter(b => b.text.length > 0)
+
+        return {
+          start_time: Number(scene.startTime ?? 0),
+          end_time: Math.max(Number(scene.startTime ?? 0), Number(scene.endTime ?? scene.startTime ?? 0)),
+          lyrics: blocks.length > 0 ? blocks.map(b => b.text).join('\n') : (scene.lyrics || ''),
+          visual_prompt: scene.visualPrompt,
+          blocks,
+        }
+      })
 
       const segmentsPayload = editingSegments.map(seg => ({
-        start: seg.start,
-        end: seg.end,
+        id: seg.id,
+        start: Number(seg.start ?? seg.startTime ?? 0),
+        end: Number(seg.end ?? seg.endTime ?? seg.start ?? 0),
+        startTime: Number(seg.start ?? seg.startTime ?? 0),
+        endTime: Number(seg.end ?? seg.endTime ?? seg.start ?? 0),
         text: seg.text,
       }))
 

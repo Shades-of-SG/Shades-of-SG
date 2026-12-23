@@ -10,6 +10,13 @@ const cloudinary = require('../config/cloudinary')
 const aiStorageService = require('../services/aiStorageService')
 const { extractAudioFromYouTube, downloadMediaFromUrl } = require('../services/audioExtractionService')
 const { transcribeMediaBuffer, syncSongTranscriptionSegments, generateFallbackSegmentsFromLyrics } = require('../services/transcriptionService')
+const { DEFAULT_DEEPSEEK_MODEL } = require('../services/deepseekClient')
+const {
+  isPlaceholderLyric,
+  normalizeBlocks,
+  parseJsonArray,
+  propagateChorusBlocks,
+} = require('../utils/sceneBlocks')
 
 const activePipelineJobs = new Map()
 
@@ -23,15 +30,22 @@ const completeGeneration = async (jobId) => {
   }
   if (!song.videoUrl) throw new Error('Generation cannot complete without a video URL.')
 
-  // Cover Image Fallback: If coverImageUrl is empty, pick the image from the first SceneSegment
+  // Cover Image Fallback: If coverImageUrl is empty, pick the first generated frame from the first SceneSegment
   let coverImageUrl = song.coverImageUrl
   if (!coverImageUrl) {
     const firstSegment = await SceneSegment.findOne({
       where: { songId: song.id },
       order: [['startTime', 'ASC']],
+      include: [{
+        model: GeneratedFrame,
+        as: 'generatedFrames',
+        separate: true,
+        order: [['frameOrder', 'ASC']],
+      }],
     })
-    if (firstSegment && firstSegment.imageUrl) {
-      coverImageUrl = firstSegment.imageUrl
+    const firstFrameUrl = firstSegment?.generatedFrames?.[0]?.imageUrl
+    if (firstFrameUrl) {
+      coverImageUrl = firstFrameUrl
     }
   }
 
@@ -71,7 +85,14 @@ const usePlaceholderVideo = async (songId) => {
 // ==========================================
 const cleanupJobFiles = async (jobId) => {
   const tempDir = path.join(__dirname, '../storage/temp')
-  const filesToDelete = [`${jobId}_audio.mp3`, `${jobId}_subs.srt`, `${jobId}_final.mp4`]
+  const filesToDelete = [
+    `audio_${jobId}.mp3`,
+    `${jobId}.srt`,
+    `concat_${jobId}.txt`,
+    `${jobId}_final.mp4`,
+    `${jobId}_audio.mp3`,
+    `${jobId}_subs.srt`,
+  ]
 
   console.log(`[Cleanup] Sweeping temp files for Job ${jobId}...`)
 
@@ -88,11 +109,13 @@ const cleanupJobFiles = async (jobId) => {
     })
   )
 
-  // Wipe out any generated frame images (e.g., 123_frame_0.jpg)
+  // Wipe out any generated frame images (e.g., img_<jobId>_0.jpg or <jobId>_frame_0.jpg)
   try {
     const allFiles = await fs.readdir(tempDir)
     const frameFiles = allFiles.filter(
-      (file) => file.startsWith(`${jobId}_frame_`) && file.endsWith('.jpg')
+      (file) =>
+        (file.startsWith(`img_${jobId}_`)) ||
+        (file.startsWith(`${jobId}_frame_`) && file.endsWith('.jpg'))
     )
 
     await Promise.allSettled(frameFiles.map((file) => fs.unlink(path.join(tempDir, file))))
@@ -381,17 +404,12 @@ const runGenerationPipeline = async (jobId) => {
     }
     await assertGenerationIsActive(jobId)
 
-    // ─── Phase 2: Scene Planning (skip if valid 6-9s scenes exist) ───
+    // ─── Phase 2: Scene Planning (skip if valid scenes already exist) ───
     const existingSegments = await SceneSegment.findAll({ where: { songId: job.songId } })
-    const hasMicroScenes = existingSegments.length > 0 && existingSegments.slice(0, -1).some(s => (s.endTime - s.startTime) < 5.0)
-    if (existingSegments.length > 0 && !hasMicroScenes) {
-      console.log(`[Phase 2] Skipped. ${existingSegments.length} valid SceneSegments already exist.`)
+    if (existingSegments.length > 0) {
+      console.log(`[Phase 2] Skipped. ${existingSegments.length} SceneSegments already exist.`)
     } else {
-      if (hasMicroScenes) {
-        console.log(`[Phase 2] Found ${existingSegments.length} outdated micro-scenes (<5.0s). Regenerating scene plan...`)
-      } else {
-        console.log(`[Phase 2] Generating Scene Plan...`)
-      }
+      console.log(`[Phase 2] Generating Scene Plan...`)
       await generateScenePlan(jobId, job.songId)
     }
     await assertGenerationIsActive(jobId)
@@ -547,12 +565,13 @@ const exportVideo = async (req, res, next) => {
   try {
     const { jobId } = req.params;
     const { burnCaptions = true } = req.body || {};
+    const shouldBurnCaptions = Boolean(burnCaptions);
     const job = await GenerationJob.findOne({
       where: { id: jobId },
       include: [{
         model: Song,
         as: 'song',
-        attributes: ['id', 'creatorId'],
+        attributes: ['id', 'creatorId', 'videoUrl'],
         where: { creatorId: req.authUserRecord.id },
       }],
     });
@@ -560,19 +579,28 @@ const exportVideo = async (req, res, next) => {
       return res.status(404).json({ success: false, message: 'Job not found' });
     }
 
+    const previousStatus = job.status;
     // Set job back to in progress so the frontend sees it compiling
     await job.update({ status: 'PROCESSING', errorMessage: null, startedAt: new Date() });
 
     // Wait for the video compilation to finish
     let assembleResult;
     try {
-      assembleResult = await assembleVideo(jobId, job.songId, burnCaptions);
+      assembleResult = await assembleVideo(jobId, job.songId, {
+        burnCaptions: shouldBurnCaptions,
+        persistVideoUrl: !shouldBurnCaptions,
+        allowCompleted: true,
+        mutateJobStatus: false,
+      });
     } catch (err) {
-      // Safely revert the job status so it doesn't get stuck in PROCESSING
-      await job.update({ status: 'COMPLETED' });
+      // Safely revert the job status so it doesn't get stuck in PROCESSING or flip to FAILED
+      await job.update({ status: previousStatus === 'PROCESSING' ? 'COMPLETED' : previousStatus });
       throw err;
     }
-    await Song.update({ videoUrl: assembleResult.videoUrl, status: 'READY' }, { where: { id: job.songId } });
+
+    if (!shouldBurnCaptions) {
+      await Song.update({ videoUrl: assembleResult.videoUrl, status: 'READY' }, { where: { id: job.songId } });
+    }
     await job.update({ status: 'COMPLETED', completedAt: new Date() });
     await job.reload();
 
@@ -580,7 +608,8 @@ const exportVideo = async (req, res, next) => {
       success: true,
       message: 'Export completed',
       data: job,
-      videoUrl: assembleResult.videoUrl
+      videoUrl: assembleResult.videoUrl,
+      burnCaptions: shouldBurnCaptions,
     });
   } catch (error) {
     next(error);
@@ -663,7 +692,7 @@ const regenerateFrame = async (req, res, next) => {
 
     console.log(`[Regenerate] Calling GPT Image 2 for frame ${frameId}...`);
     const response = await openai.images.generate({
-      model: 'gpt-image-2',
+      model: process.env.OPENAI_IMAGE_MODEL || 'gpt-image-2',
       prompt: prompt.substring(0, 4000),
       size: '1792x1024',
       n: 1,
@@ -698,9 +727,6 @@ const regenerateFrame = async (req, res, next) => {
     frame.imageUrl = finalImageUrl;
     await frame.save();
 
-    segment.imageUrl = finalImageUrl;
-    await segment.save();
-
     if (segment.songId) {
       await Song.update({ videoUrl: null }, { where: { id: segment.songId } });
     }
@@ -725,11 +751,12 @@ const generatePromptForScene = async (song, lyrics) => {
   }
 
   try {
-    const baseURL = process.env.DEEPSEEK_API_KEY
+    const usingDeepSeek = Boolean(process.env.DEEPSEEK_API_KEY)
+    const baseURL = usingDeepSeek
       ? (process.env.DEEPSEEK_BASE_URL || 'https://api.deepseek.com')
       : undefined
-    const model = process.env.DEEPSEEK_API_KEY
-      ? (process.env.DEEPSEEK_MODEL || 'deepseek-chat')
+    const model = usingDeepSeek
+      ? (process.env.DEEPSEEK_MODEL || DEFAULT_DEEPSEEK_MODEL)
       : 'gpt-4o-mini'
 
     const openai = new OpenAI({ apiKey, ...(baseURL ? { baseURL } : {}) })
@@ -753,6 +780,7 @@ ${(lyrics || '').trim() || 'Instrumental segment'}`
         { role: 'system', content: systemPrompt },
         { role: 'user', content: userMessage },
       ],
+      ...(usingDeepSeek ? { thinking: { type: 'disabled' } } : {}),
     })
 
     const responseText = (response.choices[0]?.message?.content || '').trim()
@@ -807,43 +835,104 @@ const confirmScenes = async (req, res, next) => {
     }
 
     const song = job.song
+    const incomingSegments = parseJsonArray(transcriptionSegments)
+      .map((seg, idx) => {
+        const start = Number(seg?.start ?? seg?.startTime ?? 0)
+        const end = Number(seg?.end ?? seg?.endTime ?? start)
+        const text = String(seg?.text ?? seg?.lyrics ?? '').trim()
+        return {
+          id: seg?.id || `seg_${idx}_${start}_${end}`,
+          start: Number.isFinite(start) ? Number(Math.max(0, start).toFixed(2)) : 0,
+          end: Number.isFinite(end) ? Number(Math.max(start, end).toFixed(2)) : 0,
+          startTime: Number.isFinite(start) ? Number(Math.max(0, start).toFixed(2)) : 0,
+          endTime: Number.isFinite(end) ? Number(Math.max(start, end).toFixed(2)) : 0,
+          text,
+          lyrics: text,
+        }
+      })
+      .filter((seg) => seg.text.length > 0)
 
-    // Schema Alignment: Map camelCase/snake_case fields and auto-fill missing prompts
-    const mappedScenes = await Promise.all(
-      scenes.map(async (s, index) => {
+    const existingSongSegments = parseJsonArray(song.transcriptionSegments)
+    const fallbackPool = incomingSegments.length > 0 ? incomingSegments : existingSongSegments
+
+    // Schema Alignment: Map camelCase/snake_case fields, preserve atomic blocks, and auto-fill missing prompts
+    const mappedScenesRaw = await Promise.all(
+      scenes.map(async (s) => {
+        const startTime = Number((parseFloat(s.startTime ?? s.start_time ?? 0) || 0).toFixed(2))
+        const rawEnd = parseFloat(s.endTime ?? s.end_time ?? startTime)
+        const endTime = Number((Number.isFinite(rawEnd) ? Math.max(startTime, rawEnd) : startTime).toFixed(2))
+
+        let blocks = normalizeBlocks(s.blocks, startTime, endTime)
+        const rawLyricsInput = String(s.lyrics ?? s.text ?? '').trim()
+
+        if (blocks.length === 0 && fallbackPool.length > 0 && !isPlaceholderLyric(rawLyricsInput)) {
+          const overlapping = fallbackPool.filter((seg) => {
+            const bStart = Number(seg?.start ?? seg?.startTime ?? 0)
+            const bEnd = Number(seg?.end ?? seg?.endTime ?? bStart)
+            return bStart < endTime && bEnd > startTime
+          })
+          blocks = normalizeBlocks(overlapping, startTime, endTime)
+        }
+
+        const isCompletelyEmpty =
+          !rawLyricsInput &&
+          blocks.length === 0 &&
+          endTime <= startTime &&
+          !(s.visualPrompt || s.visual_prompt || '').trim()
+
+        if (isCompletelyEmpty) return null
+
+        const derivedLyrics = blocks.length > 0
+          ? blocks.map((b) => b.text).filter(Boolean).join('\n')
+          : rawLyricsInput
+
         let visualPrompt = s.visualPrompt || s.visual_prompt
         if (!visualPrompt || !visualPrompt.trim()) {
           console.log(`[confirmScenes] Found scene with missing visual prompt. Auto-generating prompt on the fly...`)
-          visualPrompt = await generatePromptForScene(song, s.lyrics)
+          visualPrompt = await generatePromptForScene(song, derivedLyrics)
         }
+
         return {
           songId: job.songId,
-          startTime: parseFloat(s.startTime || s.start_time || 0),
-          endTime: parseFloat(s.endTime || s.end_time || 0),
-          lyrics: s.lyrics || '',
+          startTime,
+          endTime,
+          lyrics: derivedLyrics,
           visualPrompt: visualPrompt || '',
+          blocks,
         }
       })
     )
+
+    const mappedScenes = mappedScenesRaw.filter(Boolean)
+    if (mappedScenes.length === 0) {
+      const error = new Error('At least one valid scene is required.')
+      error.statusCode = 400
+      throw error
+    }
 
     // Overwrite existing SceneSegment records with the user-approved scenes
     await SceneSegment.destroy({ where: { songId: job.songId } })
     await SceneSegment.bulkCreate(mappedScenes)
 
-    // Update transcription segments if the creator edited them
-    if (transcriptionSegments && Array.isArray(transcriptionSegments)) {
-      await song.update({ transcriptionSegments })
+    // Update transcription segments if the creator edited them, then sync from SceneSegment.blocks
+    if (incomingSegments.length > 0) {
+      song.transcriptionSegments = incomingSegments
+      song.changed('transcriptionSegments', true)
+      await song.save()
     }
 
-    // Compile full updated lyrics string from transcriptionSegments, mappedScenes, or scenes
-    let compiledLyrics = ''
-    if (transcriptionSegments && Array.isArray(transcriptionSegments) && transcriptionSegments.length > 0) {
-      compiledLyrics = transcriptionSegments.map(s => s.text || s.lyrics).filter(Boolean).join('\n')
-    } else if (mappedScenes && Array.isArray(mappedScenes) && mappedScenes.length > 0) {
-      compiledLyrics = mappedScenes.map(s => s.lyrics).filter(Boolean).join('\n')
-    } else if (scenes && Array.isArray(scenes)) {
-      compiledLyrics = scenes.map(s => s.lyrics || s.text).filter(Boolean).join('\n')
-    }
+    const syncedSegments = await syncSongTranscriptionSegments(job.songId)
+
+    // Compile full updated lyrics string from non-placeholder scenes or synced segments
+    const compiledFromScenes = mappedScenes
+      .map((s) => s.lyrics)
+      .filter((text) => !isPlaceholderLyric(text))
+      .join('\n')
+    const compiledFromSegments = (syncedSegments || [])
+      .map((s) => s.text || s.lyrics)
+      .filter((text) => !isPlaceholderLyric(text))
+      .join('\n')
+    const compiledLyrics = compiledFromScenes || compiledFromSegments
 
     if (compiledLyrics) {
       song.rawLyrics = compiledLyrics
@@ -886,12 +975,13 @@ const regenerateSingleScenePrompt = async (req, res, next) => {
       throw error
     }
 
+    const usingDeepSeek = Boolean(process.env.DEEPSEEK_API_KEY)
     const apiKey = process.env.DEEPSEEK_API_KEY || process.env.OPENAI_API_KEY
-    const baseURL = process.env.DEEPSEEK_API_KEY
+    const baseURL = usingDeepSeek
       ? (process.env.DEEPSEEK_BASE_URL || 'https://api.deepseek.com')
       : undefined
-    const model = process.env.DEEPSEEK_API_KEY
-      ? (process.env.DEEPSEEK_MODEL || 'deepseek-chat')
+    const model = usingDeepSeek
+      ? (process.env.DEEPSEEK_MODEL || DEFAULT_DEEPSEEK_MODEL)
       : 'gpt-4o-mini'
 
     const openai = new OpenAI({ apiKey, ...(baseURL ? { baseURL } : {}) })
@@ -916,6 +1006,7 @@ ${lyrics.trim()}`
         { role: 'system', content: systemPrompt },
         { role: 'user', content: userMessage },
       ],
+      ...(usingDeepSeek ? { thinking: { type: 'disabled' } } : {}),
     })
 
     const responseText = (response.choices[0]?.message?.content || '').trim()
@@ -956,9 +1047,12 @@ const editFrameAdvanced = async (req, res, next) => {
       throw err
     }
 
-    // 1. Find the target SceneSegment and verify creator ownership via parent Song
+    // 1. Find the target SceneSegment (and its GeneratedFrames) and verify creator ownership via parent Song
     const segment = await SceneSegment.findByPk(id, {
-      include: [{ model: Song, as: 'song', attributes: ['id', 'creatorId'] }],
+      include: [
+        { model: Song, as: 'song', attributes: ['id', 'creatorId'] },
+        { model: GeneratedFrame, as: 'generatedFrames', separate: true, order: [['frameOrder', 'ASC']] },
+      ],
     })
 
     if (!segment) {
@@ -975,50 +1069,51 @@ const editFrameAdvanced = async (req, res, next) => {
 
     const songId = segment.songId
     const oldPrompt = segment.visualPrompt || ''
+    const oldLyrics = segment.lyrics || ''
+    const existingImageUrl = segment.generatedFrames?.[0]?.imageUrl || null
     const forceRegenerate = req.body.forceRegenerate === true
     const promptChanged = visualPrompt.trim() !== oldPrompt.trim()
-    const shouldRegenerate = promptChanged || forceRegenerate || !segment.imageUrl
+    const shouldRegenerate = promptChanged || forceRegenerate || !existingImageUrl
 
-    // 2. Persist updated lyrics, visualPrompt, and blocks on the target segment
-    const updatedLyrics = typeof lyrics === 'string' ? lyrics : segment.lyrics
+    // 2. Persist updated lyrics, visualPrompt, and atomic blocks on the target segment
+    const updatedLyrics = typeof lyrics === 'string' ? lyrics.trim() : oldLyrics
+    const lyricsChanged = updatedLyrics.trim() !== oldLyrics.trim()
     segment.lyrics = updatedLyrics
     segment.visualPrompt = visualPrompt.trim()
-    if (req.body.blocks && Array.isArray(req.body.blocks)) {
-      segment.blocks = req.body.blocks
+
+    if (Array.isArray(req.body.blocks)) {
+      segment.blocks = normalizeBlocks(req.body.blocks, segment.startTime, segment.endTime)
+      segment.changed('blocks', true)
+    } else if (lyricsChanged) {
+      segment.blocks = propagateChorusBlocks(segment, [], updatedLyrics)
+      segment.changed('blocks', true)
     }
     await segment.save()
 
-    // 3. Sync song.lyrics & song.transcriptionSegments
-    const allSegments = await SceneSegment.findAll({
-      where: { songId },
-      order: [['startTime', 'ASC']],
-    })
-    const compiledLyrics = allSegments.map(s => s.lyrics).filter(Boolean).join('\n')
-    const song = await Song.findByPk(songId)
-    if (song && compiledLyrics) {
-      song.rawLyrics = compiledLyrics
-      await song.save()
-    }
-    await syncSongTranscriptionSegments(songId)
-
-    // 4. Generate image if prompt changed, forced, or missing
-    let newImageUrl = segment.imageUrl
+    // 3. Generate image if prompt changed, forced, or missing
+    let newImageUrl = existingImageUrl
     if (shouldRegenerate) {
       console.log(`[editFrameAdvanced] Visual prompt changed or forced. Generating new frame for ${id}...`)
       newImageUrl = await generateSingleFrame(segment.visualPrompt)
-      segment.imageUrl = newImageUrl
-      await segment.save()
 
-      await GeneratedFrame.update(
-        { imageUrl: newImageUrl },
-        { where: { sceneSegmentId: id } }
-      )
+      if (segment.generatedFrames && segment.generatedFrames.length > 0) {
+        await GeneratedFrame.update(
+          { imageUrl: newImageUrl },
+          { where: { sceneSegmentId: id } }
+        )
+      } else {
+        await GeneratedFrame.create({
+          sceneSegmentId: id,
+          imageUrl: newImageUrl,
+          frameOrder: 0,
+        })
+      }
       await Song.update({ videoUrl: null }, { where: { id: songId } })
     } else {
-      console.log(`[editFrameAdvanced] Prompt untouched. Updating text/lyrics without image regeneration.`)
+      console.log(`[editFrameAdvanced] Prompt untouched and frame exists. Skipping AI image regeneration.`)
     }
 
-    // 6. Build the list of updated scenes starting with the primary target
+    // 4. Build the list of updated scenes starting with the primary target
     const updatedScenes = [{
       id: segment.id,
       imageUrl: newImageUrl,
@@ -1029,33 +1124,59 @@ const editFrameAdvanced = async (req, res, next) => {
       endTime: segment.endTime,
     }]
 
-    // 7. Global Chorus Propagation
-    if (propagateToChorus === true) {
-      const normalizedKey = normalizeCacheKey(updatedLyrics)
-      console.log(`[editFrameAdvanced] Propagating to chorus siblings with key: "${normalizedKey.substring(0, 40)}..."...`)
+    // 5. Global Chorus Propagation (preserving each sibling's own timestamps!)
+    const allSegments = await SceneSegment.findAll({
+      where: { songId },
+      order: [['startTime', 'ASC']],
+      include: [{
+        model: GeneratedFrame,
+        as: 'generatedFrames',
+        separate: true,
+        order: [['frameOrder', 'ASC']],
+      }],
+    })
 
-      // Find all sibling SceneSegments with matching normalized lyrics (excluding the primary target)
-      const siblings = allSegments.filter(
-        s => s.id !== id && normalizeCacheKey(s.lyrics) === normalizedKey
-      )
+    if (propagateToChorus === true) {
+      const oldKey = normalizeCacheKey(oldLyrics)
+      const newKey = normalizeCacheKey(updatedLyrics)
+      console.log(`[editFrameAdvanced] Propagating to chorus siblings with key: "${(oldKey || newKey).substring(0, 40)}..."...`)
+
+      const siblings = allSegments.filter((s) => {
+        if (s.id === id) return false
+        const sKey = normalizeCacheKey(s.lyrics)
+        if (!sKey) return false
+        return (oldKey && sKey === oldKey) || (newKey && sKey === newKey)
+      })
 
       for (const sibling of siblings) {
         sibling.visualPrompt = segment.visualPrompt
-        sibling.imageUrl = newImageUrl
-        if (req.body.blocks && Array.isArray(req.body.blocks)) {
-          sibling.blocks = req.body.blocks
+        if (lyricsChanged || Array.isArray(req.body.blocks)) {
+          sibling.lyrics = segment.lyrics
+          sibling.blocks = propagateChorusBlocks(sibling, segment.blocks, segment.lyrics)
+          sibling.changed('blocks', true)
         }
         await sibling.save()
 
-        // Re-link GeneratedFrame records without regenerating the image
-        await GeneratedFrame.update(
-          { imageUrl: newImageUrl },
-          { where: { sceneSegmentId: sibling.id } }
-        )
+        const siblingExistingUrl = sibling.generatedFrames?.[0]?.imageUrl || null
+        const targetSiblingUrl = newImageUrl || siblingExistingUrl
+        if (newImageUrl) {
+          if (sibling.generatedFrames && sibling.generatedFrames.length > 0) {
+            await GeneratedFrame.update(
+              { imageUrl: newImageUrl },
+              { where: { sceneSegmentId: sibling.id } }
+            )
+          } else {
+            await GeneratedFrame.create({
+              sceneSegmentId: sibling.id,
+              imageUrl: newImageUrl,
+              frameOrder: 0,
+            })
+          }
+        }
 
         updatedScenes.push({
           id: sibling.id,
-          imageUrl: newImageUrl,
+          imageUrl: targetSiblingUrl,
           visualPrompt: sibling.visualPrompt,
           lyrics: sibling.lyrics,
           blocks: sibling.blocks,
@@ -1064,13 +1185,29 @@ const editFrameAdvanced = async (req, res, next) => {
         })
       }
 
+      if (siblings.length > 0 && (newImageUrl || lyricsChanged)) {
+        await Song.update({ videoUrl: null }, { where: { id: songId } })
+      }
       console.log(`[editFrameAdvanced] Propagated to ${siblings.length} chorus sibling(s).`)
     }
+
+    // 6. Sync song.rawLyrics & song.transcriptionSegments AFTER all segment updates/propagations
+    const compiledLyrics = allSegments
+      .map((s) => s.lyrics)
+      .filter((text) => !isPlaceholderLyric(text))
+      .join('\n')
+    const song = await Song.findByPk(songId)
+    if (song && compiledLyrics) {
+      song.rawLyrics = compiledLyrics
+      await song.save()
+    }
+    const syncedTranscriptionSegments = await syncSongTranscriptionSegments(songId)
 
     return res.json({
       success: true,
       updatedFrameId: id,
       updatedScenes,
+      transcriptionSegments: syncedTranscriptionSegments,
     })
   } catch (error) {
     console.error('[editFrameAdvanced Error]:', error)
@@ -1191,12 +1328,13 @@ ${JSON.stringify(sceneContext, null, 2)}
 User Question / Command: "${command.trim()}"`
 
     // 4. Call DeepSeek (or GPT-4o-mini fallback) — same pattern as regenerateSingleScenePrompt
+    const usingDeepSeek = Boolean(process.env.DEEPSEEK_API_KEY)
     const apiKey = process.env.DEEPSEEK_API_KEY || process.env.OPENAI_API_KEY
-    const baseURL = process.env.DEEPSEEK_API_KEY
+    const baseURL = usingDeepSeek
       ? (process.env.DEEPSEEK_BASE_URL || 'https://api.deepseek.com')
       : undefined
-    const model = process.env.DEEPSEEK_API_KEY
-      ? (process.env.DEEPSEEK_MODEL || 'deepseek-chat')
+    const model = usingDeepSeek
+      ? (process.env.DEEPSEEK_MODEL || DEFAULT_DEEPSEEK_MODEL)
       : 'gpt-4o-mini'
 
     const openaiClient = new OpenAI({ apiKey, ...(baseURL ? { baseURL } : {}) })
@@ -1212,6 +1350,7 @@ User Question / Command: "${command.trim()}"`
         { role: 'system', content: systemPrompt },
         { role: 'user', content: userMessage },
       ],
+      ...(usingDeepSeek ? { thinking: { type: 'disabled' } } : {}),
     })
 
     // 5. Parse and validate patch
@@ -1224,7 +1363,7 @@ User Question / Command: "${command.trim()}"`
       patch = JSON.parse(cleanedText)
     } catch (parseErr) {
       console.error('[Copilot] Failed to parse LLM JSON response:', cleanedText)
-      const err = new Error('AI returned an unparseable response. Please try rephrasing your command.')
+      const err = new Error('AI returned an unparseable response. Please try rephrasing your command.', { cause: parseErr })
       err.statusCode = 502
       throw err
     }

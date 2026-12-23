@@ -1,5 +1,6 @@
 import { useState, useRef, useEffect, useCallback, useMemo } from 'react'
 import { Play, Pause, SkipBack, SkipForward, Maximize, Minimize, Subtitles } from 'lucide-react'
+import { getActiveCaptionText, normalizeCaptionSegments } from '../../utils/captions'
 import './CustomVideoPlayer.css'
 
 /**
@@ -35,13 +36,17 @@ export default function CustomVideoPlayer({ src, transcriptionSegments = null, p
   const [showControls, setShowControls] = useState(true)
   const controlsTimeoutRef = useRef(null)
 
-  const hasCaptions = Array.isArray(transcriptionSegments) && transcriptionSegments.length > 0
+  const normalizedSegments = useMemo(
+    () => normalizeCaptionSegments(transcriptionSegments),
+    [transcriptionSegments]
+  )
+  const hasCaptions = normalizedSegments.length > 0
 
   // Find the active caption for the current playback time
-  const activeCaption = useMemo(() => {
-    if (!hasCaptions) return null
-    return transcriptionSegments.find(s => currentTime >= s.start && currentTime <= s.end) || null
-  }, [transcriptionSegments, currentTime, hasCaptions])
+  const activeCaptionText = useMemo(
+    () => (hasCaptions ? getActiveCaptionText(normalizedSegments, currentTime) : ''),
+    [normalizedSegments, currentTime, hasCaptions]
+  )
 
   // ── Fullscreen handling ──
   useEffect(() => {
@@ -189,13 +194,13 @@ export default function CustomVideoPlayer({ src, transcriptionSegments = null, p
         />
 
         {/* ── Caption Overlay ── */}
-        {showCaptions && activeCaption && (
+        {showCaptions && activeCaptionText && (
           <div
             className={`custom-video-player__captions${isFullscreen && controlsVisible ? ' is-fullscreen-controls' : ''}`}
             style={{ opacity: controlsVisible || !isFullscreen ? 1 : 0.9 }}
           >
             <p className="custom-video-player__caption-text">
-              {activeCaption.text}
+              {activeCaptionText}
             </p>
           </div>
         )}

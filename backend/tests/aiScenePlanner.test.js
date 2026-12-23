@@ -2,7 +2,7 @@
  * Owner: Htet Aung
  * Feature: AI Scene Generation
  */
-const { generateScenePlan, buildDeterministicSceneBlocks, groupSegmentsByTargetDuration } = require('../services/aiScenePlanner')
+const { generateScenePlan, buildDeterministicSceneBlocks } = require('../services/aiScenePlanner')
 
 describe('buildDeterministicSceneBlocks', () => {
   it('groups 55 short Whisper segments (~3.27s each) for a 3-minute song into 25-30 scene blocks averaging ~6.5s', () => {
@@ -175,9 +175,24 @@ describe('generateScenePlan LLM integration & fallback', () => {
   const { OpenAI } = require('openai')
   const mockOpenAIInstance = new OpenAI()
 
+  const originalOpenAiKey = process.env.OPENAI_API_KEY
+  const originalDeepSeekKey = process.env.DEEPSEEK_API_KEY
+  const originalDeepSeekModel = process.env.DEEPSEEK_MODEL
+
   beforeEach(() => {
     jest.clearAllMocks()
     process.env.OPENAI_API_KEY = 'test-key'
+    delete process.env.DEEPSEEK_API_KEY
+    delete process.env.DEEPSEEK_MODEL
+  })
+
+  afterEach(() => {
+    if (originalOpenAiKey === undefined) delete process.env.OPENAI_API_KEY
+    else process.env.OPENAI_API_KEY = originalOpenAiKey
+    if (originalDeepSeekKey === undefined) delete process.env.DEEPSEEK_API_KEY
+    else process.env.DEEPSEEK_API_KEY = originalDeepSeekKey
+    if (originalDeepSeekModel === undefined) delete process.env.DEEPSEEK_MODEL
+    else process.env.DEEPSEEK_MODEL = originalDeepSeekModel
   })
 
   it('accepts short 2-4s hook scenes and saves chorus prompt repeat annotations when LLM succeeds', async () => {
@@ -251,6 +266,46 @@ describe('generateScenePlan LLM integration & fallback', () => {
 
     expect(result.length).toBeGreaterThan(0)
     expect(SceneSegment.bulkCreate).toHaveBeenCalled()
+  })
+
+  it('uses deepseek-v4-pro with thinking disabled when DEEPSEEK_API_KEY is set and DEEPSEEK_MODEL is unset', async () => {
+    process.env.DEEPSEEK_API_KEY = 'ds-test-key'
+    delete process.env.DEEPSEEK_MODEL
+
+    GenerationJob.findByPk.mockResolvedValue({ id: 'job-3', status: 'PROCESSING', save: jest.fn() })
+    Song.findByPk.mockResolvedValue({
+      id: 'song-3',
+      title: 'DeepSeek Default Test',
+      artist: 'Artist',
+      transcriptionSegments: [
+        { start: 0, end: 6.5, text: 'Singapore skyline at dusk' },
+      ],
+    })
+
+    mockOpenAIInstance.chat.completions.create.mockResolvedValue({
+      choices: [{
+        message: {
+          content: JSON.stringify({
+            scenes: [{
+              startTime: 0,
+              endTime: 6.5,
+              lyrics: 'Singapore skyline at dusk',
+              visualPrompt: 'Golden sunset reflecting across Marina Bay.',
+            }],
+          }),
+        },
+      }],
+    })
+
+    await generateScenePlan('job-3', 'song-3')
+
+    expect(mockOpenAIInstance.chat.completions.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        model: 'deepseek-v4-pro',
+        response_format: { type: 'json_object' },
+        thinking: { type: 'disabled' },
+      })
+    )
   })
 })
 

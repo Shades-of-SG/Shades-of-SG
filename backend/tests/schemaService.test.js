@@ -3,7 +3,11 @@
  * Feature: Database Schema Infrastructure
  */
 const { Sequelize } = require('sequelize');
-const { ensureGameScoreSchema, ensureGenerationJobSchema } = require('../services/schemaService');
+const {
+    ensureGameScoreSchema,
+    ensureGenerationJobSchema,
+    ensureSceneSegmentSchema,
+} = require('../services/schemaService');
 
 let sequelize;
 
@@ -57,4 +61,26 @@ test('repairs a legacy generation_jobs table idempotently', async () => {
     const columns = await sequelize.getQueryInterface().describeTable('generation_jobs');
     expect(columns.started_at).toBeDefined();
     expect(columns.completed_at).toBeDefined();
+});
+
+test('repairs a legacy scene_segments table by adding blocks idempotently', async () => {
+    await sequelize.query(`
+        CREATE TABLE scene_segments (
+            id TEXT PRIMARY KEY,
+            song_id TEXT NOT NULL,
+            start_time DOUBLE NOT NULL,
+            end_time DOUBLE NOT NULL,
+            lyrics TEXT,
+            emotion TEXT,
+            visual_prompt TEXT NOT NULL,
+            created_at DATETIME NOT NULL,
+            updated_at DATETIME NOT NULL
+        )
+    `);
+
+    await ensureSceneSegmentSchema(sequelize);
+    await ensureSceneSegmentSchema(sequelize);
+
+    const columns = await sequelize.getQueryInterface().describeTable('scene_segments');
+    expect(columns.blocks).toBeDefined();
 });

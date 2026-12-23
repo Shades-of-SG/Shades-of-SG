@@ -572,8 +572,10 @@ export default function Studio() {
               (song?.videoUrl ? 'video' : 'audio')
             }
             moods={selectedMoods}
+            poster={coverImageUrl || song?.coverImageUrl || ''}
             theme={formData.theme}
             title={formData.title}
+            transcriptionSegments={transcriptionSegments}
             youtubeLink={formData.youtubeLink}
           />
         </section>

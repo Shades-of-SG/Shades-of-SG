@@ -5,6 +5,7 @@ import WaveSurfer from 'wavesurfer.js'
 import CreatorPageShell from '../components/CreatorPageShell'
 import { API_URL } from '../services/apiConfig'
 import { editFrameAdvanced, sendAssistantCommand, updateSegmentLyrics } from '../services/songService'
+import { resolveSceneCaption } from '../utils/captions'
 
 /**
  * Extracts and flattens all frames from sceneSegments,
@@ -306,7 +307,7 @@ export default function VideoEditor() {
       sceneId: currentFrame.sceneSegmentId || currentFrame.id,
     })
 
-    let initialBlocks = []
+    let initialBlocks
 
     // 1. Prefer explicit frame.blocks if present
     if (Array.isArray(currentFrame.blocks) && currentFrame.blocks.length > 0) {
@@ -392,36 +393,46 @@ export default function VideoEditor() {
             const isTarget = matchId === editSceneInfo?.sceneId
             return {
               ...frame,
-              imageUrl: update.imageUrl,
+              imageUrl: update.imageUrl || frame.imageUrl,
               visualPrompt: update.visualPrompt,
               lyrics: update.lyrics,
-              blocks: isTarget ? editBlocks : (update.blocks || frame.blocks),
+              blocks: Array.isArray(update.blocks)
+                ? update.blocks
+                : (isTarget ? editBlocks : frame.blocks),
             }
           })
         )
 
-        // Live-sync video subtitle captions overlay state with atomic block precision
-        setTranscriptionSegments(prevSegments => {
-          if (!prevSegments || prevSegments.length === 0) return prevSegments
-          return prevSegments.map(seg => {
-            const segStart = seg.start ?? seg.startTime ?? 0
-            const segEnd = seg.end ?? seg.endTime ?? 0
+        if (Array.isArray(result.transcriptionSegments)) {
+          setTranscriptionSegments(result.transcriptionSegments)
+          setJobData(prev => (prev ? {
+            ...prev,
+            song: { ...prev.song, videoUrl: null, transcriptionSegments: result.transcriptionSegments },
+          } : prev))
+        } else {
+          // Fallback live-sync for video subtitle captions overlay state
+          setTranscriptionSegments(prevSegments => {
+            if (!prevSegments || prevSegments.length === 0) return prevSegments
+            return prevSegments.map(seg => {
+              const segStart = seg.start ?? seg.startTime ?? 0
+              const segEnd = seg.end ?? seg.endTime ?? 0
 
-            const matchingBlock = editBlocks.find(b =>
-              (b.id && b.id === seg.id) ||
-              (b.startTime === segStart && b.endTime === segEnd) ||
-              (segStart < b.endTime && segEnd > b.startTime)
-            )
+              const matchingBlock = editBlocks.find(b =>
+                (b.id && b.id === seg.id) ||
+                (b.startTime === segStart && b.endTime === segEnd) ||
+                (segStart < b.endTime && segEnd > b.startTime)
+              )
 
-            if (matchingBlock) {
-              return { ...seg, text: matchingBlock.text, lyrics: matchingBlock.text }
-            }
-            return seg
+              if (matchingBlock) {
+                return { ...seg, text: matchingBlock.text, lyrics: matchingBlock.text }
+              }
+              return seg
+            })
           })
-        })
+          setJobData(prev => (prev ? { ...prev, song: { ...prev.song, videoUrl: null } } : prev))
+        }
 
         setHasEdits(true)
-        setJobData(prev => (prev ? { ...prev, song: { ...prev.song, videoUrl: null } } : prev))
         setShowEditModal(false)
       } else {
         alert('Edit failed: ' + (result.message || 'Unknown error'))
@@ -464,37 +475,45 @@ export default function VideoEditor() {
       setIsSavingLyrics(true)
       try {
         const token = localStorage.getItem('authToken')
-        const result = await updateSegmentLyrics(songId, editSceneInfo.sceneId, editLyrics.trim(), token)
+        const result = await updateSegmentLyrics(songId, editSceneInfo.sceneId, editLyrics.trim(), token, editBlocks)
 
         if (result.success) {
-          const updatedLyrics = editLyrics.trim()
+          const updatedLyrics = result.segment?.lyrics ?? editLyrics.trim()
+          const updatedBlocks = Array.isArray(result.segment?.blocks) ? result.segment.blocks : editBlocks
           setFrames(prevFrames =>
             prevFrames.map(frame => {
               const matchId = frame.sceneSegmentId || frame.id
               if (matchId !== editSceneInfo.sceneId) return frame
-              return { ...frame, lyrics: updatedLyrics, blocks: editBlocks }
+              return { ...frame, lyrics: updatedLyrics, blocks: updatedBlocks }
             })
           )
 
-          // Live-sync video subtitle captions overlay state with atomic block precision
-          setTranscriptionSegments(prevSegments => {
-            if (!prevSegments || prevSegments.length === 0) return prevSegments
-            return prevSegments.map(seg => {
-              const segStart = seg.start ?? seg.startTime ?? 0
-              const segEnd = seg.end ?? seg.endTime ?? 0
+          if (Array.isArray(result.transcriptionSegments)) {
+            setTranscriptionSegments(result.transcriptionSegments)
+            setJobData(prev => (prev ? {
+              ...prev,
+              song: { ...prev.song, transcriptionSegments: result.transcriptionSegments },
+            } : prev))
+          } else {
+            setTranscriptionSegments(prevSegments => {
+              if (!prevSegments || prevSegments.length === 0) return prevSegments
+              return prevSegments.map(seg => {
+                const segStart = seg.start ?? seg.startTime ?? 0
+                const segEnd = seg.end ?? seg.endTime ?? 0
 
-              const matchingBlock = editBlocks.find(b =>
-                (b.id && b.id === seg.id) ||
-                (b.startTime === segStart && b.endTime === segEnd) ||
-                (segStart < b.endTime && segEnd > b.startTime)
-              )
+                const matchingBlock = updatedBlocks.find(b =>
+                  (b.id && b.id === seg.id) ||
+                  (b.startTime === segStart && b.endTime === segEnd) ||
+                  (segStart < b.endTime && segEnd > b.startTime)
+                )
 
-              if (matchingBlock) {
-                return { ...seg, text: matchingBlock.text, lyrics: matchingBlock.text }
-              }
-              return seg
+                if (matchingBlock) {
+                  return { ...seg, text: matchingBlock.text, lyrics: matchingBlock.text }
+                }
+                return seg
+              })
             })
-          })
+          }
 
           setShowEditModal(false)
         } else {
@@ -578,6 +597,7 @@ export default function VideoEditor() {
       const propagateToChorus = action === 'PROPAGATE_CHORUS'
       const allUpdatedScenes = []
 
+      let latestTranscriptionSegments = null
       for (const sceneId of targetSceneSegmentIds) {
         const matchedFrame = frames.find(f => (f.sceneSegmentId || f.id) === sceneId)
         const payload = {
@@ -589,6 +609,9 @@ export default function VideoEditor() {
           const result = await editFrameAdvanced(sceneId, payload, token)
           if (result.success && Array.isArray(result.updatedScenes)) {
             allUpdatedScenes.push(...result.updatedScenes)
+          }
+          if (Array.isArray(result.transcriptionSegments)) {
+            latestTranscriptionSegments = result.transcriptionSegments
           }
         } catch (sceneErr) {
           console.error(`[Copilot Apply] Failed for scene ${sceneId}:`, sceneErr)
@@ -602,29 +625,45 @@ export default function VideoEditor() {
             const matchId = frame.sceneSegmentId || frame.id
             const update = updatesMap.get(matchId)
             if (!update) return frame
-            return { ...frame, imageUrl: update.imageUrl, visualPrompt: update.visualPrompt, lyrics: update.lyrics }
+            return {
+              ...frame,
+              imageUrl: update.imageUrl || frame.imageUrl,
+              visualPrompt: update.visualPrompt,
+              lyrics: update.lyrics,
+              ...(Array.isArray(update.blocks) ? { blocks: update.blocks } : {}),
+            }
           })
         )
 
-        // Live-sync video subtitle captions overlay state
-        setTranscriptionSegments(prevSegments => {
-          if (!prevSegments || prevSegments.length === 0) return prevSegments
-          return prevSegments.map(seg => {
-            const start = seg.start ?? seg.startTime ?? 0
-            const end = seg.end ?? seg.endTime ?? 0
-            const matchedScene = allUpdatedScenes.find(s => (
-              (start >= s.startTime && end <= s.endTime) ||
-              (start <= s.endTime && end >= s.startTime)
-            ))
-            if (matchedScene && matchedScene.lyrics) {
-              return { ...seg, text: matchedScene.lyrics, lyrics: matchedScene.lyrics }
-            }
-            return seg
+        if (Array.isArray(latestTranscriptionSegments)) {
+          setTranscriptionSegments(latestTranscriptionSegments)
+          setJobData(prev => (prev ? {
+            ...prev,
+            song: { ...prev.song, videoUrl: null, transcriptionSegments: latestTranscriptionSegments },
+          } : prev))
+        } else {
+          // Fallback: match strictly inside scene bounds (< and >) and match individual blocks if available
+          setTranscriptionSegments(prevSegments => {
+            if (!prevSegments || prevSegments.length === 0) return prevSegments
+            return prevSegments.map(seg => {
+              const start = seg.start ?? seg.startTime ?? 0
+              const end = seg.end ?? seg.endTime ?? 0
+              const matchedScene = allUpdatedScenes.find(s => start < s.endTime && end > s.startTime)
+              if (matchedScene && Array.isArray(matchedScene.blocks)) {
+                const matchedBlock = matchedScene.blocks.find(b =>
+                  (b.id && b.id === seg.id) || (start < b.endTime && end > b.startTime)
+                )
+                if (matchedBlock) {
+                  return { ...seg, text: matchedBlock.text, lyrics: matchedBlock.text }
+                }
+              }
+              return seg
+            })
           })
-        })
+          setJobData(prev => (prev ? { ...prev, song: { ...prev.song, videoUrl: null } } : prev))
+        }
 
         setHasEdits(true)
-        setJobData(prev => (prev ? { ...prev, song: { ...prev.song, videoUrl: null } } : prev))
       }
 
       setCopilotLog(prev => [...prev, { role: 'assistant', text: `Applied to ${allUpdatedScenes.length} scene(s) successfully. Thumbnails updated.` }])
@@ -697,19 +736,23 @@ export default function VideoEditor() {
         }
       }
 
-      // Fast Lane / Completion: Instantly navigate
-      const rawLyrics = updatedSong?.rawLyrics || updatedSong?.sceneSegments?.map(s => s.lyrics).filter(Boolean).join('\n\n') || updatedSong?.lyrics;
-      
+      // Fast Lane / Completion: Pass live edited lyrics & transcriptionSegments
+      const liveLyrics = frames.map(f => f.lyrics).filter(Boolean).join('\n\n')
+      const rawLyrics = liveLyrics || updatedSong?.rawLyrics || updatedSong?.sceneSegments?.map(s => s.lyrics).filter(Boolean).join('\n\n') || updatedSong?.lyrics;
+      const liveSegments = Array.isArray(transcriptionSegments) && transcriptionSegments.length > 0
+        ? transcriptionSegments
+        : (updatedSong?.transcriptionSegments || []);
+
       navigate(`/creator/studio/${encodeURIComponent(songId)}`, {
-        state: { 
+        state: {
           videoUrl: finalVideoUrl,
           lyrics: rawLyrics,
-          transcriptionSegments: updatedSong?.transcriptionSegments || [],
+          transcriptionSegments: liveSegments,
           coverImageUrl: activeFrameImage,
           jobId: id,
           originalSongId: songId,
-          songData: updatedSong
-        } 
+          songData: { ...updatedSong, transcriptionSegments: liveSegments }
+        }
       });
     } catch (e) {
       console.error(e);
@@ -910,48 +953,7 @@ export default function VideoEditor() {
 
             {/* Lyrics / Granular Whisper Captions Overlay */}
             {(() => {
-              const currentFrame = frames[currentFrameIndex]
-              let captionText = ''
-
-              if (currentFrame?.blocks && currentFrame.blocks.length > 0) {
-                // 1. Check frame's explicit atomic blocks
-                const exactBlock = currentFrame.blocks.find(
-                  (b) => currentTime >= b.startTime && currentTime <= b.endTime
-                )
-                if (exactBlock) {
-                  captionText = exactBlock.text
-                } else if (currentTime >= (currentFrame.startTime ?? 0) && currentTime <= (currentFrame.endTime ?? Infinity)) {
-                  // Smooth gap handling within frame boundaries: retain active block across micro-gaps
-                  const pastBlocks = currentFrame.blocks.filter((b) => currentTime >= b.startTime)
-                  if (pastBlocks.length > 0) {
-                    captionText = pastBlocks[pastBlocks.length - 1].text
-                  } else {
-                    captionText = currentFrame.blocks[0].text
-                  }
-                }
-              } else {
-                // 2. Check transcriptionSegments if frame has no explicit blocks
-                const activeWhisperSeg =
-                  Array.isArray(transcriptionSegments) &&
-                  transcriptionSegments.find((seg) => {
-                    const start = seg.start ?? seg.startTime ?? 0
-                    const end = seg.end ?? seg.endTime ?? 0
-                    const isMatchingTime = currentTime >= start && currentTime <= end
-                    const text = seg.text || seg.lyrics || ''
-                    // If text has newlines, it is a concatenated parent scene segment; ignore during atomic gaps
-                    return isMatchingTime && !text.includes('\n')
-                  })
-
-                if (activeWhisperSeg) {
-                  captionText = activeWhisperSeg.text || activeWhisperSeg.lyrics || ''
-                } else {
-                  // 3. Fallback: only show full frame lyrics if single line (no newlines)
-                  const rawLyrics = currentFrame?.lyrics || ''
-                  if (!rawLyrics.includes('\n')) {
-                    captionText = rawLyrics
-                  }
-                }
-              }
+              const captionText = resolveSceneCaption(frames[currentFrameIndex], transcriptionSegments, currentTime)
 
               return showCaptions && captionText ? (
                 <div className={`ve-lyrics-overlay ${isFullscreen && showControls ? 'is-raised' : ''}`}>

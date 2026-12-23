@@ -34,7 +34,7 @@ const delay = (ms) => new Promise(resolve => setTimeout(resolve, ms))
 
 /**
  * Generates a single image frame from a visual prompt string.
- * Runs GPT Image 2 first, handles 429 rate limit retries, falls back to GPT Image 1 Mini, then a static placeholder.
+ * Runs GPT Image 2 first, handles 429 rate limit retries, falls back to GPT Image 2.5 Flare, then a static placeholder.
  * Uploads the result to Cloudinary and returns the final secure URL.
  *
  * @param {string} prompt - The visual prompt (max 4000 chars enforced internally).
@@ -80,8 +80,9 @@ async function generateSingleFrame(prompt) {
         continue
       }
 
-      // Fallback to GPT Image 1 Mini on primary non-retriable failure
-      console.warn(`[Fallback] GPT Image 2 failed (${openaiError.message}). Falling back to GPT Image 1 Mini.`)
+      // Fallback to GPT Image 2.5 Flare on primary non-retriable failure
+      const fallbackModel = process.env.OPENAI_IMAGE_FALLBACK_MODEL || 'gpt-image-2.5-flare'
+      console.warn(`[Fallback] GPT Image 2 failed (${openaiError.message}). Falling back to ${fallbackModel}.`)
 
       let fallbackPrompt = safePrompt.substring(0, 1000)
       if (openaiError.message?.toLowerCase().includes('safety') || openaiError.message?.toLowerCase().includes('rejected')) {
@@ -91,9 +92,9 @@ async function generateSingleFrame(prompt) {
 
       try {
         const fallbackResponse = await openai.images.generate({
-          model: 'gpt-image-1-mini',
+          model: fallbackModel,
           prompt: fallbackPrompt,
-          size: '1024x1024',
+          size: '1792x1024',
           n: 1,
         })
 
@@ -103,7 +104,7 @@ async function generateSingleFrame(prompt) {
           openAiImageUrl = fallbackResponse.data?.[0]?.url || fallbackResponse.data?.[0]?.image_url || fallbackResponse.data?.[0]?.asset_url || fallbackResponse.data?.[0]?.link
           if (!openAiImageUrl && typeof fallbackResponse.data?.[0] === 'string') openAiImageUrl = fallbackResponse.data[0]
         }
-        if (!openAiImageUrl) throw new Error(`Missing image URL in OpenAI fallback response: ${JSON.stringify(fallbackResponse.data)}`)
+        if (!openAiImageUrl) throw new Error(`Missing image URL in OpenAI fallback response: ${JSON.stringify(fallbackResponse.data)}`, { cause: openaiError })
       } catch (ultimateError) {
         console.warn(`[Ultimate Fallback] OpenAI failed completely (${ultimateError.message}). Using placeholder image.`)
         openAiImageUrl = 'https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?q=80&w=1024&h=1024&fit=crop'
@@ -212,24 +213,17 @@ async function generateFrames(jobId, songId) {
             sceneSegmentId: seg.id,
             imageUrl: finalImageUrl,
           })
-          seg.imageUrl = finalImageUrl
-          await seg.save()
           completedCount++
         }
       }))
 
-      // Incrementally update job progress in DB after each chunk
-      const percentProgress = Math.min(100, Math.round((completedCount / segments.length) * 100))
-      await job.update({ progress: percentProgress })
+      console.log(`[Frame Generator] Completed chunk ${chunkIndex + 1} of ${totalChunks} (${completedCount}/${segments.length} segments).`)
 
       if (chunkIndex < totalChunks - 1) {
         console.log(`[Frame Generator] Rate limit cooldown: Pausing 62s before next batch to respect OpenAI 5 IPM limit...`)
         await delay(62000)
       }
     }
-
-    // Ensure final 100% progress state
-    await job.update({ progress: 100 })
 
     // 5. Phase Complete
     console.log(`[Phase 3 Complete] All frames generated for Job ${jobId} (Song ${songId}).`)

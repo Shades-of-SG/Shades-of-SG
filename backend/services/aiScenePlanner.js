@@ -1,5 +1,6 @@
 const { OpenAI } = require('openai')
 const { Song, GenerationJob, SceneSegment } = require('../models')
+const { DEFAULT_DEEPSEEK_MODEL } = require('./deepseekClient')
 
 /**
  * Normalizes text for canonical chorus matching and cache key alignment.
@@ -30,10 +31,6 @@ function isHookSegment(segText, mainHookString) {
         return true
       }
     }
-  }
-
-  if (normSeg.includes("tomorrows here today")) {
-    return true
   }
 
   return false
@@ -231,20 +228,21 @@ async function generateScenePlan(jobId, songId) {
 
     let rawSegments = song.transcriptionSegments || []
 
-    const mainHookString = song.title || "Cause tomorrow's here today"
+    const mainHookString = song.title || ''
     const preGroupedBlocks = buildHookAwareSceneBlocks(rawSegments, mainHookString)
     console.log(`[aiScenePlanner] Pre-grouped ${rawSegments.length} raw segments into ${preGroupedBlocks.length} hook-aware scene blocks.`)
 
     let llmScenes = []
+    const usingDeepSeek = Boolean(process.env.DEEPSEEK_API_KEY)
     const apiKey = process.env.DEEPSEEK_API_KEY || process.env.OPENAI_API_KEY
 
     if (apiKey && preGroupedBlocks.length > 0) {
       try {
-        const baseURL = process.env.DEEPSEEK_API_KEY
+        const baseURL = usingDeepSeek
           ? (process.env.DEEPSEEK_BASE_URL || 'https://api.deepseek.com')
           : undefined
-        const model = process.env.DEEPSEEK_API_KEY
-          ? (process.env.DEEPSEEK_MODEL || 'deepseek-chat')
+        const model = usingDeepSeek
+          ? (process.env.DEEPSEEK_MODEL || DEFAULT_DEEPSEEK_MODEL)
           : 'gpt-4o-mini'
 
         const openai = new OpenAI({ apiKey, ...(baseURL ? { baseURL } : {}) })
@@ -302,6 +300,7 @@ ${blocksStr}`
             { role: 'system', content: systemPrompt },
             { role: 'user', content: userMessage },
           ],
+          ...(usingDeepSeek ? { thinking: { type: 'disabled' } } : {}),
         })
 
         const responseText = (response.choices[0]?.message?.content || '').trim()
@@ -322,7 +321,10 @@ ${blocksStr}`
     let finalScenes = []
     if (llmScenes && llmScenes.length === preGroupedBlocks.length) {
       console.log(`[aiScenePlanner] LLM successfully annotated ${llmScenes.length} natural scene blocks.`)
-      finalScenes = llmScenes
+      finalScenes = preGroupedBlocks.map((block, idx) => ({
+        ...block,
+        visualPrompt: llmScenes[idx]?.visualPrompt || buildDefaultVisualPrompt(song, block.lyrics),
+      }))
     } else if (llmScenes && llmScenes.length > 0) {
       console.warn(`[aiScenePlanner] LLM returned ${llmScenes.length} scenes instead of expected ${preGroupedBlocks.length}. Attaching LLM prompts to pre-grouped block boundaries.`)
       finalScenes = preGroupedBlocks.map((block, idx) => ({

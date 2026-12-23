@@ -1,5 +1,6 @@
 const { OpenAI } = require('openai');
 const { Song, Instrument, TriviaQuestion, SongInstrument } = require('../models');
+const { DEFAULT_DEEPSEEK_MODEL } = require('./deepseekClient');
 
 async function generateSongCurationDetails(songId) {
   const apiKey = process.env.DEEPSEEK_API_KEY;
@@ -68,7 +69,7 @@ Lyrics / Raw Lyrics:
 ${song.rawLyrics || 'No lyrics provided.'}`;
 
   const response = await openai.chat.completions.create({
-    model: process.env.DEEPSEEK_MODEL || 'deepseek-chat',
+    model: process.env.DEEPSEEK_MODEL || DEFAULT_DEEPSEEK_MODEL,
     response_format: { type: 'json_object' },
     temperature: 0.7,
     max_tokens: 4096,
@@ -76,6 +77,7 @@ ${song.rawLyrics || 'No lyrics provided.'}`;
       { role: 'system', content: systemPrompt },
       { role: 'user', content: userMessage },
     ],
+    thinking: { type: 'disabled' },
   });
 
   const responseText = (response.choices[0]?.message?.content || '').trim();
@@ -193,7 +195,7 @@ Lyrics / Raw Lyrics:
 ${song.rawLyrics || 'No lyrics provided.'}`;
 
   const response = await openai.chat.completions.create({
-    model: process.env.DEEPSEEK_MODEL || 'deepseek-chat',
+    model: process.env.DEEPSEEK_MODEL || DEFAULT_DEEPSEEK_MODEL,
     response_format: { type: 'json_object' },
     temperature: 0.7,
     max_tokens: 2048,
@@ -201,6 +203,7 @@ ${song.rawLyrics || 'No lyrics provided.'}`;
       { role: 'system', content: systemPrompt },
       { role: 'user', content: userMessage },
     ],
+    thinking: { type: 'disabled' },
   });
 
   const responseText = (response.choices[0]?.message?.content || '').trim();
@@ -287,7 +290,7 @@ Article:
 ${song.aiSummary || song.description || 'No article provided.'}`;
 
   const response = await openai.chat.completions.create({
-    model: process.env.DEEPSEEK_MODEL || 'deepseek-chat',
+    model: process.env.DEEPSEEK_MODEL || DEFAULT_DEEPSEEK_MODEL,
     response_format: { type: 'json_object' },
     temperature: 0.7,
     max_tokens: 2048,
@@ -295,6 +298,7 @@ ${song.aiSummary || song.description || 'No article provided.'}`;
       { role: 'system', content: systemPrompt },
       { role: 'user', content: userMessage },
     ],
+    thinking: { type: 'disabled' },
   });
 
   const responseText = (response.choices[0]?.message?.content || '').trim();

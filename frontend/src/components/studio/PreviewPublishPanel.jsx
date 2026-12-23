@@ -1,4 +1,5 @@
 import { useMemo, useRef, useState } from 'react'
+import CustomVideoPlayer from '../shared/CustomVideoPlayer'
 
 const defaultPlaceholderYoutubeLink = 'https://youtu.be/GaMS0F0_xMI?si=3d4MR7gyws6uxbl2'
 
@@ -67,8 +68,10 @@ export default function PreviewPublishPanel({
   lyrics = '',
   mediaType = '',
   moods = [],
+  poster = '',
   theme = '',
   title = '',
+  transcriptionSegments = null,
   youtubeLink = '',
 }) {
   const audioRef = useRef(null)
@@ -241,7 +244,11 @@ export default function PreviewPublishPanel({
               <div className="studio-publish-preview__media">
                 <div className="studio-publish-preview__badge">Official Music Video</div>
                 {isVideoMedia && audioSrc ? (
-                  <video className="studio-publish-preview__video" src={audioSrc} controls playsInline />
+                  <CustomVideoPlayer
+                    poster={poster || undefined}
+                    src={audioSrc}
+                    transcriptionSegments={transcriptionSegments}
+                  />
                 ) : youtubeEmbedUrl ? (
                   <iframe
                     className="studio-publish-preview__youtube"

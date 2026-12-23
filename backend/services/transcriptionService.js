@@ -1,5 +1,12 @@
 const { toFile } = require('openai');
 const { getWhisperClient } = require('./whisperClient');
+const {
+    deriveBlocksFromLyrics,
+    isPlaceholderLyric,
+    normalizeBlock,
+    normalizeBlocks,
+    parseJsonArray,
+} = require('../utils/sceneBlocks');
 
 const MAX_TRANSCRIPTION_BYTES = 25 * 1024 * 1024;
 const DEFAULT_TRANSCRIPTION_MODEL = 'whisper-1';
@@ -250,6 +257,16 @@ function groupLinesIntoStanzas(lines) {
         .join('\n');
 }
 
+function normalizeWordsKey(str) {
+    return String(str || '')
+        .toLowerCase()
+        .replace(/\[.*?\]/g, '')
+        .replace(/[\r\n]+/g, ' ')
+        .replace(/[^a-z0-9\s]/g, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+}
+
 /**
  * Re-compiles and syncs song.transcriptionSegments from all current SceneSegment records for a given song.
  * Ensures public captions (e.g. in SongExperience) stay live-synced with edited lyrics and atomic blocks.
@@ -259,62 +276,80 @@ function groupLinesIntoStanzas(lines) {
 async function syncSongTranscriptionSegments(songId) {
     const { Song, SceneSegment } = require('../models');
     const song = await Song.findByPk(songId);
-    if (!song) return;
+    if (!song) return [];
 
     const sceneSegments = await SceneSegment.findAll({
         where: { songId },
         order: [['startTime', 'ASC']],
     });
 
-    if (!sceneSegments || sceneSegments.length === 0) return;
+    if (!sceneSegments || sceneSegments.length === 0) return [];
+
+    const existingSongSegments = parseJsonArray(song.transcriptionSegments)
+        .map((s, idx) => normalizeBlock(s, idx, 0, 0))
+        .filter((s) => !isPlaceholderLyric(s.text));
 
     const newTranscriptionSegments = [];
 
     for (const seg of sceneSegments) {
-        if (Array.isArray(seg.blocks) && seg.blocks.length > 0) {
-            for (const b of seg.blocks) {
+        const segStart = Number(seg.startTime) || 0;
+        const segEnd = Number(seg.endTime) || segStart;
+        const normalizedBlocks = normalizeBlocks(seg.blocks, segStart, segEnd)
+            .filter((b) => !isPlaceholderLyric(b.text));
+
+        if (normalizedBlocks.length > 0) {
+            for (const b of normalizedBlocks) {
                 newTranscriptionSegments.push({
-                    id: b.id || `block_${b.startTime}_${b.endTime}`,
-                    start: Number(b.startTime),
-                    end: Number(b.endTime),
-                    startTime: Number(b.startTime),
-                    endTime: Number(b.endTime),
-                    text: (b.text || b.lyrics || '').trim(),
-                    lyrics: (b.text || b.lyrics || '').trim(),
+                    id: b.id,
+                    start: b.startTime,
+                    end: b.endTime,
+                    startTime: b.startTime,
+                    endTime: b.endTime,
+                    text: b.text,
+                    lyrics: b.text,
+                });
+            }
+            continue;
+        }
+
+        const rawLyrics = String(seg.lyrics || '').trim();
+        if (isPlaceholderLyric(rawLyrics)) continue;
+
+        const matchingExisting = existingSongSegments.filter(
+            (item) => item.startTime < segEnd && item.endTime > segStart
+        );
+        const existingJoined = normalizeWordsKey(matchingExisting.map((m) => m.text).join(' '));
+        const currentNorm = normalizeWordsKey(rawLyrics);
+
+        if (matchingExisting.length > 0 && existingJoined && existingJoined === currentNorm) {
+            for (const m of matchingExisting) {
+                newTranscriptionSegments.push({
+                    id: m.id,
+                    start: m.startTime,
+                    end: m.endTime,
+                    startTime: m.startTime,
+                    endTime: m.endTime,
+                    text: m.text,
+                    lyrics: m.text,
                 });
             }
         } else {
-            const rawLyrics = (seg.lyrics || '').trim();
-            const lines = rawLyrics.split('\n').map(l => l.trim()).filter(Boolean);
-            if (lines.length > 1) {
-                const totalDuration = Math.max(0.1, seg.endTime - seg.startTime);
-                const lineDuration = totalDuration / lines.length;
-                lines.forEach((line, idx) => {
-                    const st = Number((seg.startTime + (idx * lineDuration)).toFixed(2));
-                    const et = idx === lines.length - 1 ? seg.endTime : Number((seg.startTime + ((idx + 1) * lineDuration)).toFixed(2));
-                    newTranscriptionSegments.push({
-                        id: `seg_${seg.id}_${idx}`,
-                        start: st,
-                        end: et,
-                        startTime: st,
-                        endTime: et,
-                        text: line,
-                        lyrics: line,
-                    });
-                });
-            } else {
+            const derived = deriveBlocksFromLyrics(rawLyrics, segStart, segEnd, `seg_${seg.id}`);
+            for (const d of derived) {
                 newTranscriptionSegments.push({
-                    id: seg.id,
-                    start: Number(seg.startTime),
-                    end: Number(seg.endTime),
-                    startTime: Number(seg.startTime),
-                    endTime: Number(seg.endTime),
-                    text: rawLyrics,
-                    lyrics: rawLyrics,
+                    id: d.id,
+                    start: d.startTime,
+                    end: d.endTime,
+                    startTime: d.startTime,
+                    endTime: d.endTime,
+                    text: d.text,
+                    lyrics: d.text,
                 });
             }
         }
     }
+
+    newTranscriptionSegments.sort((a, b) => (a.start - b.start) || (a.end - b.end));
 
     song.transcriptionSegments = newTranscriptionSegments;
     song.changed('transcriptionSegments', true);
