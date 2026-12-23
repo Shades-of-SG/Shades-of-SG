@@ -233,14 +233,23 @@ function validateSemanticBlockRanges(parsed, wordCount) {
 function buildBlockFromWordSlice(wordSlice, maxDurationSecs = null) {
     const first = wordSlice[0];
     const last = wordSlice[wordSlice.length - 1];
+    const hasMaxDuration = Number.isFinite(maxDurationSecs) && maxDurationSecs > 0;
+    const maxEndCap = hasMaxDuration ? Number(maxDurationSecs.toFixed(2)) : null;
     const start = Number(first.start.toFixed(2));
     let end = Number(Math.max(first.start + 0.05, last.end).toFixed(2));
-    if (Number.isFinite(maxDurationSecs) && maxDurationSecs > 0) {
-        end = Math.min(end, Number(maxDurationSecs.toFixed(2)));
+    if (maxEndCap !== null) {
+        end = Math.min(end, maxEndCap);
     }
     end = Math.max(start, end);
+    const words = wordSlice.map((w) => {
+        const wStartRaw = Number(w.start.toFixed(2));
+        const wStart = maxEndCap !== null ? Math.min(wStartRaw, maxEndCap) : wStartRaw;
+        const wEndRaw = Number(Math.max(w.start, w.end).toFixed(2));
+        const wEnd = Math.max(wStart, maxEndCap !== null ? Math.min(wEndRaw, maxEndCap) : wEndRaw);
+        return { word: w.word, start: wStart, end: wEnd };
+    });
     const text = wordSlice.map((w) => w.word).join(' ').replace(/\s+([.,!?;:])/g, '$1').trim();
-    return { start, end, text };
+    return { start, end, text, words };
 }
 
 function formatWordsForAi(windowWords) {
@@ -273,7 +282,7 @@ Partition the supplied numbered lyric words (indices 0 to N-1) into clean, reada
 
 RULES:
 1. Break ONLY at natural grammatical, lyrical, or vocal phrase boundaries (sentences, clauses, breath/pause markers, repeated refrains).
-2. Aim for 3 to 9 words per caption block (hard maximum: 12 words). Prefer one complete 5-7s phrase over broken 3s fragments.
+2. Aim for 3 to 7 words per caption block (short, punchy single-clause lines like "you're feeling kind of down" followed by "from all of this emotions" rather than merging two clauses into 10+ words; hard maximum: 10 words unless a single indivisible phrase requires up to 12).
 3. NEVER strand a dangling subject, verb, article, preposition, or modifier at the end of a block when the rest of its phrase immediately follows (for example, do NOT end a line with "I stop", "your", "what a", "the", "a", "in", "to", "keeping", or "of"). Keep "I stop living in your thoughts" together or break cleanly after a complete clause like "what a sick emotion".
 4. Preserve every word in order with exact contiguous full coverage from 0 to N-1: blocks[0].startWord === 0, blocks[k].startWord === blocks[k-1].endWord + 1, and blocks[last].endWord === N-1.
 5. Return ONLY JSON in the shape: {"blocks":[{"startWord":0,"endWord":4},{"startWord":5,"endWord":10}]}.`;
@@ -314,19 +323,14 @@ function buildTimedSegmentsFromWords(rawWords, maxDurationSecs = null) {
 
     const segments = [];
     let current = [];
-    const hasMaxDuration = Number.isFinite(maxDurationSecs) && maxDurationSecs > 0;
-    const maxEndCap = hasMaxDuration ? Number(maxDurationSecs.toFixed(2)) : null;
 
     const flush = () => {
         if (current.length === 0) return;
-        const first = current[0];
-        const last = current[current.length - 1];
-        const start = Number(first.start.toFixed(2));
-        let end = Number(Math.max(first.start + 0.05, last.end).toFixed(2));
-        if (maxEndCap !== null) end = Math.min(end, maxEndCap);
-        end = Math.max(start, end);
-        const text = current.map((w) => w.text).join(' ').replace(/\s+([.,!?;:])/g, '$1').trim();
-        if (text) segments.push({ start, end, text });
+        const block = buildBlockFromWordSlice(
+            current.map((w) => ({ word: w.text, start: w.start, end: w.end })),
+            maxDurationSecs,
+        );
+        if (block.text) segments.push(block);
         current = [];
     };
 
@@ -728,6 +732,7 @@ async function syncSongTranscriptionSegments(songId) {
                     endTime: b.endTime,
                     text: b.text,
                     lyrics: b.text,
+                    ...(b.words?.length ? { words: b.words } : {}),
                 });
             }
             continue;
@@ -752,6 +757,7 @@ async function syncSongTranscriptionSegments(songId) {
                     endTime: m.endTime,
                     text: m.text,
                     lyrics: m.text,
+                    ...(m.words?.length ? { words: m.words } : {}),
                 });
             }
         } else {

@@ -187,6 +187,71 @@ describe('blocks and captions API lifecycle', () => {
     expect(song.transcriptionSegments[0]).toMatchObject({ start: 2.0, end: 5.5, text: 'Edited one' });
   });
 
+  test('confirmScenes preserves exact block-level word timestamps on SceneSegment.blocks and Song.transcriptionSegments', async () => {
+    const partAWords = [
+      { word: "you're", start: 0, end: 0.5 },
+      { word: 'feeling', start: 0.5, end: 1.4 },
+      { word: 'kind', start: 1.4, end: 2.1 },
+      { word: 'of', start: 2.1, end: 2.6 },
+      { word: 'down', start: 2.6, end: 3.54 },
+    ];
+    const partBWords = [
+      { word: 'from', start: 3.54, end: 4.1 },
+      { word: 'all', start: 4.1, end: 4.6 },
+      { word: 'of', start: 4.6, end: 5.0 },
+      { word: 'this', start: 5.0, end: 5.8 },
+      { word: 'emotions', start: 5.8, end: 7.24 },
+    ];
+
+    const song = await Song.create({
+      creatorId: creator.id,
+      title: 'Word Timing Song',
+      audioUrl: 'https://media.example/audio.mp3',
+      rawLyrics: "you're feeling kind of down\nfrom all of this emotions",
+      status: 'GENERATING',
+      transcriptionSegments: [
+        { id: 'b0_partA', start: 0, end: 3.54, text: "you're feeling kind of down", words: partAWords },
+        { id: 'b0_partB', start: 3.54, end: 7.24, text: 'from all of this emotions', words: partBWords },
+      ],
+    });
+    const job = await GenerationJob.create({ songId: song.id, status: 'AWAITING_REVIEW' });
+
+    const res = await request(app)
+      .post(`/api/generation/${job.id}/confirm-scenes`)
+      .set(auth(creatorToken))
+      .send({
+        scenes: [
+          {
+            start_time: 0,
+            end_time: 7.24,
+            lyrics: "you're feeling kind of down\nfrom all of this emotions",
+            visual_prompt: 'Rain-streaked HDB window at blue hour.',
+            blocks: [
+              { id: 'b0_partA', startTime: 0, endTime: 3.54, text: "you're feeling kind of down", words: partAWords },
+              { id: 'b0_partB', startTime: 3.54, endTime: 7.24, text: 'from all of this emotions', words: partBWords },
+            ],
+          },
+        ],
+        transcriptionSegments: [
+          { id: 'b0_partA', start: 0, end: 3.54, text: "you're feeling kind of down", words: partAWords },
+          { id: 'b0_partB', start: 3.54, end: 7.24, text: 'from all of this emotions', words: partBWords },
+        ],
+      });
+
+    expect(res.status).toBe(200);
+    const savedSegments = await SceneSegment.findAll({ where: { songId: song.id } });
+    expect(savedSegments[0].blocks[0].words).toEqual(partAWords);
+    expect(savedSegments[0].blocks[1].words).toEqual(partBWords);
+
+    await song.reload();
+    expect(song.transcriptionSegments[0].words).toEqual(partAWords);
+    expect(song.transcriptionSegments[1].words).toEqual(partBWords);
+
+    const srt = buildSrtFromSegments(savedSegments, song.transcriptionSegments, 7.24);
+    expect(srt).toContain('00:00:00,000 --> 00:00:03,540');
+    expect(srt).toContain('00:00:03,540 --> 00:00:07,240');
+  });
+
   test('updateSegmentLyrics persists edited blocks without wiping or reverting Whisper timestamps', async () => {
     const song = await Song.create({
       creatorId: creator.id,

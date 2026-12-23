@@ -119,10 +119,39 @@ describe('transcription service', () => {
 
         const result = await transcribeTestAudio();
         expect(result.segments).toEqual([
-            { start: 0.42, end: 1.88, text: "You're feeling down." },
-            { start: 2.75, end: 4.31, text: 'Stop living in thoughts,' },
-            { start: 4.35, end: 4.72, text: 'yeah' },
-            { start: 5.55, end: 9.2, text: 'okay' },
+            {
+                start: 0.42,
+                end: 1.88,
+                text: "You're feeling down.",
+                words: [
+                    { word: "You're", start: 0.42, end: 0.78 },
+                    { word: 'feeling', start: 0.8, end: 1.24 },
+                    { word: 'down.', start: 1.26, end: 1.88 },
+                ],
+            },
+            {
+                start: 2.75,
+                end: 4.31,
+                text: 'Stop living in thoughts,',
+                words: [
+                    { word: 'Stop', start: 2.75, end: 3.12 },
+                    { word: 'living', start: 3.15, end: 3.55 },
+                    { word: 'in', start: 3.58, end: 3.74 },
+                    { word: 'thoughts,', start: 3.76, end: 4.31 },
+                ],
+            },
+            {
+                start: 4.35,
+                end: 4.72,
+                text: 'yeah',
+                words: [{ word: 'yeah', start: 4.35, end: 4.72 }],
+            },
+            {
+                start: 5.55,
+                end: 9.2,
+                text: 'okay',
+                words: [{ word: 'okay', start: 5.55, end: 9.2 }],
+            },
         ]);
         expect(result.lyrics).toBe("You're feeling down.\nStop living in thoughts,\nyeah\nokay");
     });
@@ -274,7 +303,7 @@ describe('transcription service', () => {
         });
 
         expect(aiCreate).toHaveBeenCalledTimes(1);
-        expect(result.segments).toEqual([
+        expect(result.segments).toMatchObject([
             { start: 0, end: 3.54, text: "you're feeling kind of down" },
             { start: 3.54, end: 7.24, text: 'from all of this emotions' },
             { start: 7.24, end: 10.68, text: "you're keeping inside" },
@@ -282,6 +311,21 @@ describe('transcription service', () => {
             { start: 16.5, end: 20.4, text: 'what a sick emotion' },
             { start: 20.4, end: 24.88, text: 'keeping you up yeah' },
             { start: 24.88, end: 27.36, text: 'so you could be wrong' },
+        ]);
+        expect(result.segments[0].words).toEqual([
+            { word: "you're", start: 0, end: 0.5 },
+            { word: 'feeling', start: 0.5, end: 1.4 },
+            { word: 'kind', start: 1.4, end: 2.1 },
+            { word: 'of', start: 2.1, end: 2.6 },
+            { word: 'down', start: 2.6, end: 3.54 },
+        ]);
+        expect(result.segments[3].words).toEqual([
+            { word: 'I', start: 10.68, end: 11.4 },
+            { word: 'stop', start: 11.4, end: 12.86 },
+            { word: 'living', start: 12.86, end: 13.9 },
+            { word: 'in', start: 13.9, end: 14.4 },
+            { word: 'your', start: 14.4, end: 15.1 },
+            { word: 'thoughts', start: 15.1, end: 16.5 },
         ]);
     });
 
@@ -338,8 +382,24 @@ describe('transcription service', () => {
 
         expect(repairedAiCreate).toHaveBeenCalledTimes(2);
         expect(repaired.segments).toEqual([
-            { start: 0, end: 3.1, text: 'stop living in your thoughts' },
-            { start: 3.1, end: 4.9, text: 'tonight' },
+            {
+                start: 0,
+                end: 3.1,
+                text: 'stop living in your thoughts',
+                words: [
+                    { word: 'stop', start: 0, end: 0.8 },
+                    { word: 'living', start: 0.8, end: 1.5 },
+                    { word: 'in', start: 1.5, end: 1.9 },
+                    { word: 'your', start: 1.9, end: 2.3 },
+                    { word: 'thoughts', start: 2.3, end: 3.1 },
+                ],
+            },
+            {
+                start: 3.1,
+                end: 4.9,
+                text: 'tonight',
+                words: [{ word: 'tonight', start: 3.1, end: 4.9 }],
+            },
         ]);
 
         const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});

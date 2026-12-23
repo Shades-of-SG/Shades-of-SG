@@ -30,6 +30,25 @@ function roundTime(value, fallback = 0) {
   return Number(Math.max(0, num).toFixed(2))
 }
 
+function normalizeBlockWords(rawWords, fallbackStart = 0, fallbackEnd = fallbackStart) {
+  const parsed = parseJsonArray(rawWords)
+  if (parsed.length === 0) return []
+
+  const safeFallbackStart = roundTime(fallbackStart, 0)
+  const safeFallbackEnd = Math.max(safeFallbackStart, roundTime(fallbackEnd, safeFallbackStart))
+
+  return parsed
+    .map((entry) => {
+      const word = String(entry?.word ?? entry?.text ?? '').trim()
+      if (!word) return null
+      const start = roundTime(entry?.start ?? entry?.startTime, safeFallbackStart)
+      const rawEnd = roundTime(entry?.end ?? entry?.endTime, Math.max(start, safeFallbackEnd))
+      const end = Math.max(start, rawEnd)
+      return { word, start, end }
+    })
+    .filter(Boolean)
+}
+
 function normalizeBlock(raw, fallbackIndex = 0, fallbackStart = 0, fallbackEnd = fallbackStart) {
   const safeFallbackStart = roundTime(fallbackStart, 0)
   const safeFallbackEnd = Math.max(safeFallbackStart, roundTime(fallbackEnd, safeFallbackStart))
@@ -39,12 +58,14 @@ function normalizeBlock(raw, fallbackIndex = 0, fallbackStart = 0, fallbackEnd =
   const end = Math.max(start, rawEnd)
   const text = String(raw?.text ?? raw?.lyrics ?? '').trim()
   const id = String(raw?.id || `block_${fallbackIndex}_${start}_${end}`)
+  const words = normalizeBlockWords(raw?.words, start, end)
 
   return {
     id,
     startTime: start,
     endTime: end,
     text,
+    ...(words.length > 0 ? { words } : {}),
   }
 }
 
@@ -243,6 +264,7 @@ module.exports = {
   isPlaceholderLyric,
   normalizeBlock,
   normalizeBlocks,
+  normalizeBlockWords,
   parseJsonArray,
   propagateChorusBlocks,
 }

@@ -189,6 +189,7 @@ function createSceneFromGroup(group) {
     startTime: Number((s.start ?? s.startTime ?? 0).toFixed(2)),
     endTime: Number((s.end ?? s.endTime ?? 0).toFixed(2)),
     text: (s.text || s.lyrics || '').trim(),
+    ...(Array.isArray(s.words) && s.words.length > 0 ? { words: s.words } : {}),
   }))
 
   return {
@@ -373,6 +374,7 @@ ${blocksStr}`
           startTime: Number((b.start ?? b.startTime ?? 0).toFixed(2)),
           endTime: Number((b.end ?? b.endTime ?? 0).toFixed(2)),
           text: (b.text || b.lyrics || '').trim(),
+          ...(Array.isArray(b.words) && b.words.length > 0 ? { words: b.words } : {}),
         }))
       }
 

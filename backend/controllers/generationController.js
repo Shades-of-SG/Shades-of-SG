@@ -14,6 +14,7 @@ const { requestOpenAiJson } = require('../services/openaiJsonService')
 const {
   isPlaceholderLyric,
   normalizeBlocks,
+  normalizeBlockWords,
   parseJsonArray,
   propagateChorusBlocks,
 } = require('../utils/sceneBlocks')
@@ -827,6 +828,7 @@ const confirmScenes = async (req, res, next) => {
         const start = Number(seg?.start ?? seg?.startTime ?? 0)
         const end = Number(seg?.end ?? seg?.endTime ?? start)
         const text = String(seg?.text ?? seg?.lyrics ?? '').trim()
+        const words = normalizeBlockWords(seg?.words, start, end)
         return {
           id: seg?.id || `seg_${idx}_${start}_${end}`,
           start: Number.isFinite(start) ? Number(Math.max(0, start).toFixed(2)) : 0,
@@ -835,6 +837,7 @@ const confirmScenes = async (req, res, next) => {
           endTime: Number.isFinite(end) ? Number(Math.max(start, end).toFixed(2)) : 0,
           text,
           lyrics: text,
+          ...(words.length > 0 ? { words } : {}),
         }
       })
       .filter((seg) => seg.text.length > 0)

@@ -154,4 +154,199 @@ describe('GenerationProgress SceneBlockEditor', () => {
     expect(screen.getByText('Image Generation Skipped')).toBeInTheDocument()
     expect(screen.queryByText('Waiting for scenes before generating frames...')).not.toBeInTheDocument()
   })
+
+  it('splits a lyric block on exact Whisper word timings and merges adjacent blocks back together', async () => {
+    let confirmPayload = null
+    const allWords = [
+      { word: "you're", start: 0, end: 0.5 },
+      { word: 'feeling', start: 0.5, end: 1.4 },
+      { word: 'kind', start: 1.4, end: 2.1 },
+      { word: 'of', start: 2.1, end: 2.6 },
+      { word: 'down', start: 2.6, end: 3.54 },
+      { word: 'from', start: 3.54, end: 4.1 },
+      { word: 'all', start: 4.1, end: 4.6 },
+      { word: 'of', start: 4.6, end: 5.0 },
+      { word: 'this', start: 5.0, end: 5.8 },
+      { word: 'emotions', start: 5.8, end: 7.24 },
+    ]
+
+    const mockJob = {
+      id: 'job-split',
+      songId: 'song-split',
+      status: 'AWAITING_REVIEW',
+      song: {
+        id: 'song-split',
+        title: "You'll Be Okay",
+        artist: 'SG Artist',
+        transcriptionSegments: [
+          {
+            id: 'seg-0',
+            start: 0,
+            end: 7.24,
+            text: "you're feeling kind of down from all of this emotions",
+            words: allWords,
+          },
+        ],
+        sceneSegments: [
+          {
+            id: 'scene-1',
+            startTime: 0,
+            endTime: 7.24,
+            lyrics: "you're feeling kind of down from all of this emotions",
+            visualPrompt: 'Blue hour HDB window with rain reflections.',
+            blocks: [
+              {
+                id: 'seg-0',
+                startTime: 0,
+                endTime: 7.24,
+                text: "you're feeling kind of down from all of this emotions",
+                words: allWords,
+              },
+            ],
+          },
+        ],
+      },
+    }
+
+    vi.stubGlobal('fetch', vi.fn(async (url, options = {}) => {
+      const target = String(url)
+      if (target.includes('/generation/job-split/status')) {
+        return jsonResponse({ success: true, data: mockJob })
+      }
+      if (target.includes('/generation/job-split/confirm-scenes') && options.method === 'POST') {
+        confirmPayload = JSON.parse(options.body)
+        return jsonResponse({ success: true, data: { jobId: 'job-split', status: 'PROCESSING', scenesConfirmed: 1 } })
+      }
+      return jsonResponse({ success: true, data: mockJob })
+    }))
+    vi.stubGlobal('alert', vi.fn())
+
+    render(
+      <MemoryRouter initialEntries={['/creator/generation/job-split']}>
+        <AuthProvider>
+          <Routes>
+            <Route element={<GenerationProgress />} path="/creator/generation/:id" />
+          </Routes>
+        </AuthProvider>
+      </MemoryRouter>
+    )
+
+    expect(await screen.findByText("you're feeling kind of down from all of this emotions")).toBeInTheDocument()
+
+    // Open split mode and verify exact word timing badge
+    fireEvent.click(screen.getByRole('button', { name: 'Split lyric block' }))
+    expect(screen.getByText('Exact word timing')).toBeInTheDocument()
+
+    // Tap "down" as the last word of block 1
+    fireEvent.click(screen.getByRole('button', { name: 'down' }))
+    expect(screen.getByText('0.00s – 3.54s')).toBeInTheDocument()
+    expect(screen.getByText('3.54s – 7.24s')).toBeInTheDocument()
+
+    // Confirm split
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm split lyric block' }))
+    expect(screen.getByText("you're feeling kind of down")).toBeInTheDocument()
+    expect(screen.getByText('from all of this emotions')).toBeInTheDocument()
+
+    // Confirm scenes and verify exact timestamps + sliced word timings are sent
+    const confirmButtons = screen.getAllByRole('button', { name: /Confirm & Generate Images/i })
+    fireEvent.click(confirmButtons[0])
+
+    await waitFor(() => expect(confirmPayload).not.toBeNull())
+    expect(confirmPayload.scenes[0].blocks).toHaveLength(2)
+    expect(confirmPayload.scenes[0].blocks[0]).toMatchObject({
+      startTime: 0,
+      endTime: 3.54,
+      text: "you're feeling kind of down",
+      words: allWords.slice(0, 5),
+    })
+    expect(confirmPayload.scenes[0].blocks[1]).toMatchObject({
+      startTime: 3.54,
+      endTime: 7.24,
+      text: 'from all of this emotions',
+      words: allWords.slice(5),
+    })
+    expect(confirmPayload.transcriptionSegments).toHaveLength(2)
+    expect(confirmPayload.transcriptionSegments[0].words).toEqual(allWords.slice(0, 5))
+    expect(confirmPayload.transcriptionSegments[1].words).toEqual(allWords.slice(5))
+  })
+
+  it('merges adjacent lyric blocks inside the same scene', async () => {
+    let confirmPayload = null
+    const leftWords = [
+      { word: "you're", start: 0, end: 0.5 },
+      { word: 'feeling', start: 0.5, end: 1.4 },
+      { word: 'down', start: 1.4, end: 3.54 },
+    ]
+    const rightWords = [
+      { word: 'from', start: 3.54, end: 4.1 },
+      { word: 'emotions', start: 4.1, end: 7.24 },
+    ]
+
+    const mockJob = {
+      id: 'job-merge',
+      songId: 'song-merge',
+      status: 'AWAITING_REVIEW',
+      song: {
+        id: 'song-merge',
+        title: "You'll Be Okay",
+        artist: 'SG Artist',
+        transcriptionSegments: [
+          { id: 'b1', start: 0, end: 3.54, text: "you're feeling down", words: leftWords },
+          { id: 'b2', start: 3.54, end: 7.24, text: 'from emotions', words: rightWords },
+        ],
+        sceneSegments: [
+          {
+            id: 'scene-1',
+            startTime: 0,
+            endTime: 7.24,
+            lyrics: "you're feeling down\nfrom emotions",
+            visualPrompt: 'Night skyline.',
+            blocks: [
+              { id: 'b1', startTime: 0, endTime: 3.54, text: "you're feeling down", words: leftWords },
+              { id: 'b2', startTime: 3.54, endTime: 7.24, text: 'from emotions', words: rightWords },
+            ],
+          },
+        ],
+      },
+    }
+
+    vi.stubGlobal('fetch', vi.fn(async (url, options = {}) => {
+      const target = String(url)
+      if (target.includes('/generation/job-merge/status')) {
+        return jsonResponse({ success: true, data: mockJob })
+      }
+      if (target.includes('/generation/job-merge/confirm-scenes') && options.method === 'POST') {
+        confirmPayload = JSON.parse(options.body)
+        return jsonResponse({ success: true, data: { jobId: 'job-merge', status: 'PROCESSING', scenesConfirmed: 1 } })
+      }
+      return jsonResponse({ success: true, data: mockJob })
+    }))
+    vi.stubGlobal('alert', vi.fn())
+
+    render(
+      <MemoryRouter initialEntries={['/creator/generation/job-merge']}>
+        <AuthProvider>
+          <Routes>
+            <Route element={<GenerationProgress />} path="/creator/generation/:id" />
+          </Routes>
+        </AuthProvider>
+      </MemoryRouter>
+    )
+
+    expect(await screen.findByText("you're feeling down")).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Merge with next lyric block' }))
+    expect(screen.getByText("you're feeling down from emotions")).toBeInTheDocument()
+
+    const confirmButtons = screen.getAllByRole('button', { name: /Confirm & Generate Images/i })
+    fireEvent.click(confirmButtons[0])
+
+    await waitFor(() => expect(confirmPayload).not.toBeNull())
+    expect(confirmPayload.scenes[0].blocks).toHaveLength(1)
+    expect(confirmPayload.scenes[0].blocks[0]).toMatchObject({
+      startTime: 0,
+      endTime: 7.24,
+      text: "you're feeling down from emotions",
+      words: [...leftWords, ...rightWords],
+    })
+  })
 })

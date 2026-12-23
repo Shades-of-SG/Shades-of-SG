@@ -16,11 +16,13 @@ import {
   Headphones,
   Image as ImageIcon,
   Loader2,
+  Merge,
   Music2,
   Pencil,
   Plus,
   RefreshCw,
   Repeat,
+  Scissors,
   Sparkles,
   Trash2,
   X,
@@ -29,6 +31,13 @@ import CreatorPageShell from '../components/CreatorPageShell'
 import GenerationStatusBadge from '../components/GenerationStatusBadge'
 import { useAuth } from '../context/AuthContext'
 import { getGenerationJob, retryGenerationJob, confirmGenerationScenes, regenerateScenePrompt } from '../services/songService'
+import {
+  findDefaultSplitIndex,
+  getBlockWords,
+  mergeAdjacentBlocks,
+  splitBlockAtWordIndex,
+  updateBlockTextPreservingWords,
+} from '../utils/blockSplitting'
 
 /*
 TODO - Htet
@@ -62,6 +71,23 @@ function normalizeSegmentsForEditor(rawSegments) {
   })
 }
 
+function enrichPillWords(pill, sourceBlocks = []) {
+  if (Array.isArray(pill?.words) && pill.words.length > 0) return pill
+  const pStart = Number(pill?.start ?? pill?.startTime ?? 0)
+  const pEnd = Number(pill?.end ?? pill?.endTime ?? pStart)
+  const match = sourceBlocks.find((b) =>
+    (pill?.id && b?.id === pill.id) ||
+    (
+      Number(b?.startTime ?? b?.start ?? 0) === pStart &&
+      Number(b?.endTime ?? b?.end ?? 0) === pEnd
+    )
+  )
+  if (match && Array.isArray(match.words) && match.words.length > 0) {
+    return { ...pill, words: match.words }
+  }
+  return pill
+}
+
 function SceneBlockEditor({ scenes: initialScenes, segments: initialSegments, songId, jobId, token, onConfirmed, onConfirming }) {
   const [editingScenes, setEditingScenes] = useState(() => {
     const segments = normalizeSegmentsForEditor(initialSegments)
@@ -82,13 +108,15 @@ function SceneBlockEditor({ scenes: initialScenes, segments: initialSegments, so
         const sceneOrig = initialScenes[sceneIdx]
         if (Array.isArray(sceneOrig?.blocks) && sceneOrig.blocks.length > 0) {
           const blockIds = new Set(sceneOrig.blocks.map(b => b.id))
-          scene.pills = segments.filter(seg => {
-            if (assigned.has(seg._key)) return false
-            if (seg.id && blockIds.has(seg.id)) return true
-            const segStart = seg.start ?? seg.startTime ?? 0
-            const segEnd = seg.end ?? seg.endTime ?? segStart
-            return segStart < scene.endTime && segEnd > scene.startTime
-          })
+          scene.pills = segments
+            .filter(seg => {
+              if (assigned.has(seg._key)) return false
+              if (seg.id && blockIds.has(seg.id)) return true
+              const segStart = seg.start ?? seg.startTime ?? 0
+              const segEnd = seg.end ?? seg.endTime ?? segStart
+              return segStart < scene.endTime && segEnd > scene.startTime
+            })
+            .map((seg) => enrichPillWords(seg, sceneOrig.blocks))
         } else {
           scene.pills = segments.filter(seg => {
             if (assigned.has(seg._key)) return false
@@ -115,9 +143,14 @@ function SceneBlockEditor({ scenes: initialScenes, segments: initialSegments, so
 
     return scenes
   })
-  const [editingSegments, setEditingSegments] = useState(() => normalizeSegmentsForEditor(initialSegments))
+  const [editingSegments, setEditingSegments] = useState(() => {
+    const allBlocks = initialScenes.flatMap((s) => (Array.isArray(s.blocks) ? s.blocks : []))
+    return normalizeSegmentsForEditor(initialSegments).map((seg) => enrichPillWords(seg, allBlocks))
+  })
   const [editingPillKey, setEditingPillKey] = useState(null)
   const [editingPillText, setEditingPillText] = useState('')
+  const [splittingPillKey, setSplittingPillKey] = useState(null)
+  const [splitAfterIndex, setSplitAfterIndex] = useState(0)
   const [regeneratingIdx, setRegeneratingIdx] = useState(null)
   const [confirming, setConfirming] = useState(false)
   const [isGeneratingMissing, setIsGeneratingMissing] = useState(false)
@@ -218,6 +251,8 @@ function SceneBlockEditor({ scenes: initialScenes, segments: initialSegments, so
 
   // ─── Inline Lyric Editing ───
   const startEditPill = (pill) => {
+    setSplittingPillKey(null)
+    setSplitAfterIndex(0)
     setEditingPillKey(pill._key)
     setEditingPillText(pill.text)
   }
@@ -226,16 +261,16 @@ function SceneBlockEditor({ scenes: initialScenes, segments: initialSegments, so
     const key = editingPillKey
     const newText = editingPillText
 
-    // Update in segments state
+    // Update in segments state (preserve exact word timestamps if word count unchanged)
     setEditingSegments(prev => prev.map(seg =>
-      seg._key === key ? { ...seg, text: newText } : seg
+      seg._key === key ? updateBlockTextPreservingWords(seg, newText) : seg
     ))
 
     // Update in scene pills
     setEditingScenes(prev => {
       const updated = prev.map(scene => ({
         ...scene,
-        pills: scene.pills.map(p => p._key === key ? { ...p, text: newText } : p)
+        pills: scene.pills.map(p => p._key === key ? updateBlockTextPreservingWords(p, newText) : p)
       }))
       return syncChorusPrompts(updated)
     })
@@ -247,6 +282,99 @@ function SceneBlockEditor({ scenes: initialScenes, segments: initialSegments, so
   const cancelEditPill = () => {
     setEditingPillKey(null)
     setEditingPillText('')
+  }
+
+  // ─── Block Splitting & Merging ───
+  const startSplitPill = (pill) => {
+    const { words } = getBlockWords(pill)
+    if (words.length < 2) return
+    setEditingPillKey(null)
+    setEditingPillText('')
+    setSplittingPillKey(pill._key)
+    setSplitAfterIndex(findDefaultSplitIndex(words))
+  }
+
+  const cancelSplitPill = () => {
+    setSplittingPillKey(null)
+    setSplitAfterIndex(0)
+  }
+
+  const confirmSplitPill = (sceneIdx, pillKey, wordIdx) => {
+    const targetScene = editingScenes[sceneIdx]
+    const targetPill = targetScene?.pills.find((p) => p._key === pillKey)
+    if (!targetPill) return
+
+    const splitResult = splitBlockAtWordIndex(targetPill, wordIdx)
+    if (!splitResult) return
+    const [leftPill, rightPill] = splitResult
+
+    setEditingScenes((prev) => {
+      const updated = prev.map((scene, idx) => {
+        if (idx !== sceneIdx) return scene
+        const pillIdx = scene.pills.findIndex((p) => p._key === pillKey)
+        if (pillIdx < 0) return scene
+        const nextPills = [...scene.pills]
+        nextPills.splice(pillIdx, 1, leftPill, rightPill)
+        nextPills.sort((a, b) => Number(a.start ?? a.startTime ?? 0) - Number(b.start ?? b.startTime ?? 0))
+        return { ...scene, pills: nextPills }
+      })
+      return recalcTimes(updated)
+    })
+
+    setEditingSegments((prev) => {
+      const segIdx = prev.findIndex((seg) => seg._key === pillKey || (targetPill.id && seg.id === targetPill.id))
+      const next = [...prev]
+      if (segIdx >= 0) {
+        next.splice(segIdx, 1, leftPill, rightPill)
+      } else {
+        next.push(leftPill, rightPill)
+      }
+      next.sort((a, b) => Number(a.start ?? a.startTime ?? 0) - Number(b.start ?? b.startTime ?? 0))
+      return next
+    })
+
+    setSplittingPillKey(null)
+    setSplitAfterIndex(0)
+  }
+
+  const mergePillWithNext = (sceneIdx, pillIdx) => {
+    const targetScene = editingScenes[sceneIdx]
+    const first = targetScene?.pills[pillIdx]
+    const second = targetScene?.pills[pillIdx + 1]
+    if (!first || !second) return
+
+    const merged = mergeAdjacentBlocks(first, second)
+
+    setEditingScenes((prev) => {
+      const updated = prev.map((scene, idx) => {
+        if (idx !== sceneIdx) return scene
+        const nextPills = [...scene.pills]
+        nextPills.splice(pillIdx, 2, merged)
+        return { ...scene, pills: nextPills }
+      })
+      return recalcTimes(updated)
+    })
+
+    setEditingSegments((prev) => {
+      const filtered = prev.filter((seg) => seg._key !== second._key && (!second.id || seg.id !== second.id))
+      const firstIdx = filtered.findIndex((seg) => seg._key === first._key || (first.id && seg.id === first.id))
+      if (firstIdx >= 0) {
+        filtered[firstIdx] = merged
+      } else {
+        filtered.push(merged)
+      }
+      filtered.sort((a, b) => Number(a.start ?? a.startTime ?? 0) - Number(b.start ?? b.startTime ?? 0))
+      return filtered
+    })
+
+    if (editingPillKey === first._key || editingPillKey === second._key) {
+      setEditingPillKey(null)
+      setEditingPillText('')
+    }
+    if (splittingPillKey === first._key || splittingPillKey === second._key) {
+      setSplittingPillKey(null)
+      setSplitAfterIndex(0)
+    }
   }
 
   // ─── Visual Prompt Editing ───
@@ -357,6 +485,7 @@ function SceneBlockEditor({ scenes: initialScenes, segments: initialSegments, so
               startTime: pStart,
               endTime: Math.max(pStart, pEnd),
               text: String(p.text || '').trim(),
+              ...(Array.isArray(p.words) && p.words.length > 0 ? { words: p.words } : {}),
             }
           })
           .filter(b => b.text.length > 0)
@@ -377,6 +506,7 @@ function SceneBlockEditor({ scenes: initialScenes, segments: initialSegments, so
         startTime: Number(seg.start ?? seg.startTime ?? 0),
         endTime: Number(seg.end ?? seg.endTime ?? seg.start ?? 0),
         text: seg.text,
+        ...(Array.isArray(seg.words) && seg.words.length > 0 ? { words: seg.words } : {}),
       }))
 
       await confirmGenerationScenes(jobId, scenesPayload, segmentsPayload, token)
@@ -486,22 +616,30 @@ function SceneBlockEditor({ scenes: initialScenes, segments: initialSegments, so
                   </span>
                 </div>
               )}
-              {scene.pills.map(pill => (
+              {scene.pills.map((pill, pillIdx) => (
                 <LyricPill
+                  canMergeNext={pillIdx < scene.pills.length - 1}
                   canMoveNext={sceneIdx < editingScenes.length - 1}
                   canMovePrev={sceneIdx > 0}
                   editText={editingPillText}
                   isEditing={editingPillKey === pill._key}
+                  isSplitting={splittingPillKey === pill._key}
                   key={pill._key}
                   onCancelEdit={cancelEditPill}
+                  onCancelSplit={cancelSplitPill}
                   onChangeEditText={setEditingPillText}
+                  onChangeSplitIndex={setSplitAfterIndex}
+                  onConfirmSplit={() => confirmSplitPill(sceneIdx, pill._key, splitAfterIndex)}
                   onDragStart={handleDragStart}
+                  onMergeNext={() => mergePillWithNext(sceneIdx, pillIdx)}
                   onMoveNext={() => movePill(pill._key, sceneIdx, sceneIdx + 1)}
                   onMovePrev={() => movePill(pill._key, sceneIdx, sceneIdx - 1)}
                   onSaveEdit={saveEditPill}
                   onStartEdit={startEditPill}
+                  onStartSplit={startSplitPill}
                   pill={pill}
                   sceneIdx={sceneIdx}
+                  splitAfterIndex={splitAfterIndex}
                 />
               ))}
             </div>
@@ -598,21 +736,31 @@ function SceneBlockEditor({ scenes: initialScenes, segments: initialSegments, so
 
 // ─── Lyric Pill Atom ───
 function LyricPill({
+  canMergeNext,
   canMoveNext,
   canMovePrev,
   editText,
   isEditing,
+  isSplitting,
   onCancelEdit,
+  onCancelSplit,
   onChangeEditText,
+  onChangeSplitIndex,
+  onConfirmSplit,
   onDragStart,
+  onMergeNext,
   onMoveNext,
   onMovePrev,
   onSaveEdit,
   onStartEdit,
+  onStartSplit,
   pill,
   sceneIdx,
+  splitAfterIndex,
 }) {
   const inputRef = useRef(null)
+  const { words, exact } = getBlockWords(pill)
+  const canSplit = words.length >= 2
 
   useEffect(() => {
     if (isEditing && inputRef.current) inputRef.current.focus()
@@ -642,13 +790,91 @@ function LyricPill({
     )
   }
 
+  if (isSplitting && canSplit) {
+    const safeSplitIdx = Math.min(Math.max(0, splitAfterIndex), words.length - 2)
+    const splitPreview = splitBlockAtWordIndex(pill, safeSplitIdx)
+
+    return (
+      <div className="gp-lyric-pill gp-lyric-pill--splitting">
+        <div className="gp-split-header">
+          <span className="gp-split-header__hint">Tap the last word of the first block</span>
+          <span className={`gp-split-timing-badge ${exact ? 'is-exact' : 'is-estimated'}`}>
+            {exact ? 'Exact word timing' : 'Estimated timing'}
+          </span>
+        </div>
+
+        <div className="gp-split-words" role="group" aria-label="Choose split word">
+          {words.map((entry, idx) => (
+            <span className="gp-split-word-item" key={`${pill._key}-w-${idx}`}>
+              {idx < words.length - 1 ? (
+                <button
+                  aria-pressed={idx === safeSplitIdx}
+                  className={`gp-split-word ${idx <= safeSplitIdx ? 'is-first-half' : 'is-second-half'} ${idx === safeSplitIdx ? 'is-split-point' : ''}`}
+                  onClick={() => onChangeSplitIndex(idx)}
+                  type="button"
+                >
+                  {entry.word}
+                </button>
+              ) : (
+                <span className="gp-split-word is-second-half is-last-word">
+                  {entry.word}
+                </span>
+              )}
+              {idx === safeSplitIdx && (
+                <span aria-hidden="true" className="gp-split-divider">|</span>
+              )}
+            </span>
+          ))}
+        </div>
+
+        {splitPreview && (
+          <div className="gp-split-preview">
+            <div className="gp-split-preview__row">
+              <span className="gp-time-pill">
+                {splitPreview[0].startTime.toFixed(2)}s – {splitPreview[0].endTime.toFixed(2)}s
+              </span>
+              <span className="gp-split-preview__text">{splitPreview[0].text}</span>
+            </div>
+            <div className="gp-split-preview__row">
+              <span className="gp-time-pill">
+                {splitPreview[1].startTime.toFixed(2)}s – {splitPreview[1].endTime.toFixed(2)}s
+              </span>
+              <span className="gp-split-preview__text">{splitPreview[1].text}</span>
+            </div>
+          </div>
+        )}
+
+        <div className="gp-split-actions">
+          <button
+            aria-label="Confirm split lyric block"
+            className="gp-pill-btn gp-pill-btn--save gp-split-action-btn"
+            onClick={onConfirmSplit}
+            type="button"
+          >
+            <Check aria-hidden="true" size={16} />
+            <span>Split Block</span>
+          </button>
+          <button
+            aria-label="Cancel splitting lyric block"
+            className="gp-pill-btn gp-pill-btn--cancel gp-split-action-btn"
+            onClick={onCancelSplit}
+            type="button"
+          >
+            <X aria-hidden="true" size={16} />
+            <span>Cancel</span>
+          </button>
+        </div>
+      </div>
+    )
+  }
+
   return (
     <span
       className="gp-lyric-pill"
       draggable
       onDoubleClick={() => onStartEdit(pill)}
       onDragStart={(e) => onDragStart(e, pill._key, sceneIdx)}
-      title="Drag or tap arrows to move • Tap pencil to edit"
+      title="Drag or tap arrows to move • Tap scissors to split • Tap pencil to edit"
     >
       <GripVertical aria-hidden="true" className="gp-lyric-pill__grip" size={16} />
       <span className="gp-lyric-pill__text">{pill.text}</span>
@@ -673,6 +899,27 @@ function LyricPill({
         >
           <ArrowDown aria-hidden="true" size={15} />
         </button>
+        <button
+          aria-label="Split lyric block"
+          className="gp-pill-btn"
+          disabled={!canSplit}
+          onClick={(e) => { e.stopPropagation(); onStartSplit(pill) }}
+          title={canSplit ? 'Split into two caption blocks' : 'Need at least 2 words to split'}
+          type="button"
+        >
+          <Scissors aria-hidden="true" size={15} />
+        </button>
+        {canMergeNext && (
+          <button
+            aria-label="Merge with next lyric block"
+            className="gp-pill-btn"
+            onClick={(e) => { e.stopPropagation(); onMergeNext() }}
+            title="Merge with next block in this scene"
+            type="button"
+          >
+            <Merge aria-hidden="true" size={15} />
+          </button>
+        )}
         <button
           aria-label="Edit lyric block"
           className="gp-pill-btn"
