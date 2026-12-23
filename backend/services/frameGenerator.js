@@ -189,9 +189,9 @@ async function generateFrames(jobId, songId) {
 
     console.log(`[Frame Generator] Optimization: Found ${uniqueGenerationTasks.size} unique scenes out of ${segments.length} segments.`)
 
-    // 3. Generate unique frames in parallel chunks of 4 with incremental DB saves and progress updates
+    // 3. Generate unique frames in parallel chunks of 2 to keep heap usage low on Render
     const uniqueSegments = Array.from(uniqueGenerationTasks.values())
-    const chunkSize = 4
+    const chunkSize = 2
     const totalChunks = Math.ceil(uniqueSegments.length / chunkSize)
     let completedCount = 0
 
@@ -219,7 +219,7 @@ async function generateFrames(jobId, songId) {
 
       console.log(`[Frame Generator] Completed chunk ${chunkIndex + 1} of ${totalChunks} (${completedCount}/${segments.length} segments).`)
 
-      if (chunkIndex < totalChunks - 1) {
+      if ((i + chunk.length) % 4 === 0 && i + chunk.length < uniqueSegments.length) {
         console.log(`[Frame Generator] Rate limit cooldown: Pausing 62s before next batch to respect OpenAI 5 IPM limit...`)
         await delay(62000)
       }

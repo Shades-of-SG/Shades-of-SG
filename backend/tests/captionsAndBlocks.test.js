@@ -19,7 +19,7 @@ const { sequelize, GenerationJob, SceneSegment, GeneratedFrame, Song, User } = r
 const { createToken, hashPassword } = require('../services/authService');
 const aiStorageService = require('../services/aiStorageService');
 const { completeGeneration, runGenerationPipeline } = require('../controllers/generationController');
-const { assembleVideo } = require('../services/videoAssembler');
+const { assembleVideo, optimizeImageUrlForAssembly } = require('../services/videoAssembler');
 const {
   buildSrtFromSegments,
   formatSrtTime,
@@ -453,5 +453,19 @@ describe('blocks and captions API lifecycle', () => {
       if (fs.existsSync(sampleImg)) fs.unlinkSync(sampleImg);
       if (fs.existsSync(sampleWav)) fs.unlinkSync(sampleWav);
     }
+  });
+});
+
+describe('optimizeImageUrlForAssembly', () => {
+  test('injects 720p JPEG Cloudinary transforms when absent and leaves other URLs untouched', () => {
+    expect(
+      optimizeImageUrlForAssembly('https://res.cloudinary.com/demo/image/upload/v123/shades-of-sg/frames/abc.png')
+    ).toBe('https://res.cloudinary.com/demo/image/upload/w_1280,h_720,c_fill,f_jpg,q_auto:good/v123/shades-of-sg/frames/abc.png');
+
+    const alreadyTransformed = 'https://res.cloudinary.com/demo/image/upload/w_800,f_jpg/v123/shades-of-sg/frames/abc.png';
+    expect(optimizeImageUrlForAssembly(alreadyTransformed)).toBe(alreadyTransformed);
+
+    const localUrl = 'http://127.0.0.1:12345/frame.jpg';
+    expect(optimizeImageUrlForAssembly(localUrl)).toBe(localUrl);
   });
 });

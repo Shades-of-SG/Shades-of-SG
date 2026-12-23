@@ -13,6 +13,15 @@ const { buildSrtFromSegments } = require('../utils/sceneBlocks')
 
 // --- Helper Functions ---
 
+function optimizeImageUrlForAssembly(url) {
+  if (typeof url !== 'string') return url
+  const match = url.match(/^(https:\/\/res\.cloudinary\.com\/[^/]+\/image\/upload\/)(.*)$/i)
+  if (!match) return url
+  const [, prefix, rest] = match
+  if (/^[^/]*w_\d+/i.test(rest)) return url
+  return `${prefix}w_1280,h_720,c_fill,f_jpg,q_auto:good/${rest}`
+}
+
 /**
  * Downloads a file from a URL to a local destination
  */
@@ -162,7 +171,7 @@ async function assembleVideo(jobId, songId, burnCaptionsOrOptions = false) {
 
       const imgPath = path.join(tempDir, `img_${jobId}_${i}.jpg`)
       filesToCleanup.push(imgPath)
-      await downloadFile(segmentImageUrl, imgPath)
+      await downloadFile(optimizeImageUrlForAssembly(segmentImageUrl), imgPath)
       localImagePaths.push(imgPath)
 
       // Calculate duration for this segment using next scene start, song duration, or segment.endTime
@@ -217,18 +226,30 @@ async function assembleVideo(jobId, songId, burnCaptionsOrOptions = false) {
     filesToCleanup.push(finalMp4Path)
     const escapedSrtPath = escapePathForFFmpeg(srtPath)
 
+    const filters = [
+      'scale=1280:720:force_original_aspect_ratio=decrease',
+      'pad=1280:720:(ow-iw)/2:(oh-ih)/2',
+    ]
+    if (hasSubtitles) {
+      filters.push(`subtitles=filename='${escapedSrtPath}'`)
+    }
+    filters.push('format=yuv420p')
+
     const outputOptions = [
       '-c:v', 'libx264',
-      '-r', '30',
+      '-preset', 'ultrafast',
+      '-tune', 'stillimage',
+      '-crf', '24',
+      '-threads', '1',
+      '-r', '15',
+      '-vf', filters.join(','),
       '-pix_fmt', 'yuv420p',
       '-c:a', 'aac',
-      '-b:a', '192k',
-      '-shortest', // End video when the shortest stream (usually audio) ends
+      '-b:a', '128k',
+      '-movflags', '+faststart',
+      '-max_muxing_queue_size', '256',
+      '-shortest',
     ]
-
-    if (hasSubtitles) {
-      outputOptions.push('-vf', `subtitles=filename='${escapedSrtPath}'`)
-    }
 
     await new Promise((resolve, reject) => {
       ffmpeg()
@@ -281,4 +302,5 @@ async function assembleVideo(jobId, songId, burnCaptionsOrOptions = false) {
 
 module.exports = {
   assembleVideo,
+  optimizeImageUrlForAssembly,
 }

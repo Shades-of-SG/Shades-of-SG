@@ -79,6 +79,95 @@ async function transcribeMedia({ fileName, mediaBase64, mimeType }) {
     return transcribeMediaBuffer({ fileName, mediaBuffer, mimeType });
 }
 
+function buildTimedSegmentsFromWords(rawWords, maxDurationSecs = null) {
+    if (!Array.isArray(rawWords) || rawWords.length === 0) return [];
+
+    const hasMaxDuration = Number.isFinite(maxDurationSecs) && maxDurationSecs > 0;
+    const words = rawWords
+        .map((item) => {
+            const text = String(item?.word || '').trim();
+            const rawStart = Number(item?.start);
+            const rawEnd = Number(item?.end);
+            if (!text || !Number.isFinite(rawStart) || !Number.isFinite(rawEnd)) return null;
+
+            let start = Math.max(0, rawStart);
+            let end = Math.max(start, rawEnd);
+            if (hasMaxDuration) {
+                start = Math.min(start, maxDurationSecs);
+                end = Math.min(end, maxDurationSecs);
+            }
+
+            return { start, end, text };
+        })
+        .filter(Boolean);
+
+    if (words.length === 0) return [];
+
+    const segments = [];
+    let current = [];
+    const maxEndCap = hasMaxDuration ? Number(maxDurationSecs.toFixed(2)) : null;
+
+    const flush = () => {
+        if (current.length === 0) return;
+        const first = current[0];
+        const last = current[current.length - 1];
+        const start = Number(first.start.toFixed(2));
+        let end = Number(Math.max(first.start + 0.05, last.end).toFixed(2));
+        if (maxEndCap !== null) end = Math.min(end, maxEndCap);
+        end = Math.max(start, end);
+        const text = current.map((w) => w.text).join(' ').replace(/\s+([.,!?;:])/g, '$1').trim();
+        if (text) segments.push({ start, end, text });
+        current = [];
+    };
+
+    for (const word of words) {
+        if (current.length > 0) {
+            const first = current[0];
+            const prev = current[current.length - 1];
+            const gap = word.start - prev.end;
+            const currentDuration = prev.end - first.start;
+            const potentialDuration = word.end - first.start;
+
+            if (gap >= 0.45 || currentDuration >= 3.0 || potentialDuration > 3.8 || current.length >= 7) {
+                flush();
+            }
+        }
+
+        current.push(word);
+
+        if ((/[.!?]$/.test(word.text) && current.length >= 3) || (/[,;:]$/.test(word.text) && current.length >= 4)) {
+            flush();
+        }
+    }
+
+    flush();
+    return segments;
+}
+
+function normalizeFallbackSegments(rawSegments, maxDurationSecs = null) {
+    if (!Array.isArray(rawSegments)) return [];
+    const hasMaxDuration = Number.isFinite(maxDurationSecs) && maxDurationSecs > 0;
+
+    return rawSegments
+        .map((seg) => {
+            const text = String(seg?.text || '').trim();
+            if (!text) return null;
+            let start = Math.max(0, Number(seg?.start) || 0);
+            let end = Math.max(start, Number(seg?.end) || start);
+            if (hasMaxDuration) {
+                start = Math.min(start, maxDurationSecs);
+                end = Math.min(end, maxDurationSecs);
+            }
+            return {
+                ...seg,
+                start: Number(start.toFixed(2)),
+                end: Number(end.toFixed(2)),
+                text,
+            };
+        })
+        .filter(Boolean);
+}
+
 async function transcribeMediaBuffer({ fileName, mediaBuffer, mimeType }) {
     const whisper = getWhisperClient();
 
@@ -109,7 +198,7 @@ async function transcribeMediaBuffer({ fileName, mediaBuffer, mimeType }) {
             file,
             model: process.env.OPENAI_TRANSCRIPTION_MODEL || DEFAULT_TRANSCRIPTION_MODEL,
             response_format: 'verbose_json',
-            timestamp_granularities: ['segment'],
+            timestamp_granularities: ['word', 'segment'],
         });
     } catch (cause) {
         const error = new Error(cause?.message || 'Unable to transcribe media.', { cause });
@@ -124,8 +213,15 @@ async function transcribeMediaBuffer({ fileName, mediaBuffer, mimeType }) {
         throw error;
     }
 
-    const formattedLyrics = responseBody.segments && responseBody.segments.length > 0
-        ? responseBody.segments
+    const rawDuration = Number(responseBody.duration);
+    const audioDuration = Number.isFinite(rawDuration) && rawDuration > 0 ? rawDuration : null;
+    const wordSegments = buildTimedSegmentsFromWords(responseBody.words, audioDuration);
+    const segments = wordSegments.length > 0
+        ? wordSegments
+        : normalizeFallbackSegments(responseBody.segments || [], audioDuration);
+
+    const formattedLyrics = segments.length > 0
+        ? segments
             .map(s => s.text.trim())
             .filter(Boolean)
             .join('\n')
@@ -134,7 +230,7 @@ async function transcribeMediaBuffer({ fileName, mediaBuffer, mimeType }) {
     return {
         lyrics: formattedLyrics,
         rawLyrics,
-        segments: responseBody.segments || [],
+        segments,
         model: process.env.OPENAI_TRANSCRIPTION_MODEL || DEFAULT_TRANSCRIPTION_MODEL,
     };
 }
@@ -383,6 +479,7 @@ function generateFallbackSegmentsFromLyrics(rawLyrics, totalDurationSecs = 30) {
 }
 
 module.exports = {
+    buildTimedSegmentsFromWords,
     DEFAULT_TRANSCRIPTION_MODEL,
     formatLyricsDraft,
     generateFallbackSegmentsFromLyrics,

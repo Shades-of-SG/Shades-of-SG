@@ -2346,6 +2346,14 @@
   flex: 0 0 auto;
 }
 
+.gp-outcome-icon.is-error {
+  color: #f87171;
+}
+
+.gp-outcome-icon.is-warning {
+  color: #fbbf24;
+}
+
 .gp-icon-violet {
   color: #a78bfa;
 }
