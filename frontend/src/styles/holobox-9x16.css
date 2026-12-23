@@ -2786,7 +2786,8 @@
 .gp-frames-grid {
   display: grid;
   gap: 1rem;
-  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  min-width: 0;
 }
 
 .gp-frame-card {
@@ -2795,6 +2796,8 @@
   border-radius: 12px;
   display: grid;
   gap: 0.65rem;
+  min-width: 0;
+  overflow: hidden;
   padding: 0.85rem;
 }
 
@@ -2808,12 +2811,23 @@
 .gp-frame-card__thumbs {
   display: grid;
   gap: 0.5rem;
-  grid-template-columns: repeat(auto-fill, minmax(84px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  min-width: 0;
 }
 
 .gp-frame-thumb {
   aspect-ratio: 16 / 9;
+  background: #0a0a1a;
   border-radius: 8px;
+  min-width: 0;
+  overflow: hidden;
+  width: 100%;
+}
+
+.gp-frame-thumb img {
+  display: block;
+  height: 100%;
+  max-width: 100%;
   object-fit: cover;
   width: 100%;
 }
@@ -5338,7 +5352,7 @@
   }
 
   .gp-frames-grid {
-    grid-template-columns: minmax(0, 1fr);
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
   .gp-delete-scene-btn,
@@ -7306,5 +7320,11 @@
     .holobox-poster-cta:active {
       transform: none;
     }
+  }
+}
+
+@media (max-width: 540px) {
+  .gp-frames-grid {
+    grid-template-columns: minmax(0, 1fr);
   }
 }
