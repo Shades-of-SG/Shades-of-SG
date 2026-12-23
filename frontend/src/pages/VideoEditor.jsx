@@ -201,7 +201,7 @@ export default function VideoEditor() {
   }, [])
 
   useEffect(() => {
-    if (!waveformRef.current || !audioUrl) return
+    if (loading || !waveformRef.current || !audioUrl) return
 
     const ws = WaveSurfer.create({
       container: waveformRef.current,
@@ -212,24 +212,32 @@ export default function VideoEditor() {
       barGap: 1,
       barRadius: 2,
       height: 64,
-      responsive: true,
-      backend: 'WebAudio',
     })
 
-    ws.load(audioUrl)
+    ws.load(audioUrl).catch((err) => {
+      if (err?.name !== 'AbortError') {
+        console.error('[VideoEditor] Failed to load audio:', err)
+      }
+    })
     wavesurferRef.current = ws
 
     ws.on('ready', () => setDuration(ws.getDuration()))
     ws.on('audioprocess', (time) => { setCurrentTime(time); syncFrameToTime(time) })
+    ws.on('timeupdate', (time) => { setCurrentTime(time); syncFrameToTime(time) })
     ws.on('seeking', (time) => { setCurrentTime(time); syncFrameToTime(time) })
     ws.on('play', () => setIsPlaying(true))
     ws.on('pause', () => setIsPlaying(false))
     ws.on('finish', () => setIsPlaying(false))
+    ws.on('error', (err) => console.error('[VideoEditor] WaveSurfer error:', err))
 
     return () => { ws.destroy(); wavesurferRef.current = null }
-  }, [audioUrl, syncFrameToTime])
+  }, [audioUrl, loading, syncFrameToTime])
 
-  const handlePlayPause = () => wavesurferRef.current?.playPause()
+  const handlePlayPause = () => {
+    wavesurferRef.current?.playPause()?.catch((err) => {
+      console.warn('[VideoEditor] Playback failed:', err)
+    })
+  }
 
   const handleStop = () => {
     wavesurferRef.current?.stop()
@@ -238,14 +246,14 @@ export default function VideoEditor() {
   }
 
   const handleSkipBack = useCallback(() => {
-    if (wavesurferRef.current) {
+    if (wavesurferRef.current && duration > 0) {
       const newTime = Math.max(0, wavesurferRef.current.getCurrentTime() - 5)
       wavesurferRef.current.seekTo(newTime / duration)
     }
   }, [duration])
 
   const handleSkipForward = useCallback(() => {
-    if (wavesurferRef.current) {
+    if (wavesurferRef.current && duration > 0) {
       const newTime = Math.min(duration, wavesurferRef.current.getCurrentTime() + 5)
       wavesurferRef.current.seekTo(newTime / duration)
     }
