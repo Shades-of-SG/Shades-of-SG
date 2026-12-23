@@ -366,7 +366,11 @@ const runGenerationPipeline = async (jobId) => {
         // Upload audio to cloud storage FIRST so audioUrl is always persisted
         console.log(`[Phase 1: Initialization] Uploading audio to cloud storage...`)
         const uploaded = await aiStorageService.uploadAudioStream(mediaBuffer)
-        await song.update({ audioUrl: uploaded.audioUrl, audioPublicId: uploaded.audioPublicId })
+        await song.update({
+          audioUrl: uploaded.audioUrl,
+          audioPublicId: uploaded.audioPublicId,
+          ...(!song.durationSecs && uploaded.duration > 0 ? { durationSecs: uploaded.duration } : {}),
+        })
         console.log(`[Phase 1: Initialization] Saved audioUrl: ${uploaded.audioUrl}`)
 
         console.log(`[Phase 1: Initialization] Transcribing audio via Whisper API...`)
@@ -376,6 +380,7 @@ const runGenerationPipeline = async (jobId) => {
         try {
           const transcription = await transcribeMediaBuffer({
             fileName: extractedInfo.fileName,
+            maxDurationSecs: Number(song.durationSecs) || Number(uploaded?.duration) || null,
             mediaBuffer,
             mimeType: extractedInfo.mimeType
           })
@@ -695,12 +700,14 @@ const regenerateFrame = async (req, res, next) => {
       model: process.env.OPENAI_IMAGE_MODEL || 'gpt-image-2',
       prompt: prompt.substring(0, 4000),
       size: '1792x1024',
+      output_format: 'jpeg',
+      output_compression: 85,
       n: 1,
     });
 
     let openAiImageUrl;
     if (response.data?.[0]?.b64_json) {
-      openAiImageUrl = 'data:image/png;base64,' + response.data[0].b64_json;
+      openAiImageUrl = 'data:image/jpeg;base64,' + response.data[0].b64_json;
     } else {
       openAiImageUrl = response.data?.[0]?.url || response.data?.[0]?.image_url || response.data?.[0]?.asset_url || response.data?.[0]?.link;
       if (!openAiImageUrl && typeof response.data?.[0] === 'string') openAiImageUrl = response.data[0];

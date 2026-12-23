@@ -105,6 +105,7 @@ app.get('/api/health', (req, res) => {
     res.json({
         status: 'ok',
         service: 'shades-of-sg-api',
+        commit: (process.env.RENDER_GIT_COMMIT || '').slice(0, 7) || null,
     });
 });
 

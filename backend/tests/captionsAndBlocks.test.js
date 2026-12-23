@@ -460,7 +460,7 @@ describe('optimizeImageUrlForAssembly', () => {
   test('injects 720p JPEG Cloudinary transforms when absent and leaves other URLs untouched', () => {
     expect(
       optimizeImageUrlForAssembly('https://res.cloudinary.com/demo/image/upload/v123/shades-of-sg/frames/abc.png')
-    ).toBe('https://res.cloudinary.com/demo/image/upload/w_1280,h_720,c_fill,f_jpg,q_auto:good/v123/shades-of-sg/frames/abc.png');
+    ).toBe('https://res.cloudinary.com/demo/image/upload/w_960,h_540,c_fill,f_jpg,q_auto:good/v123/shades-of-sg/frames/abc.png');
 
     const alreadyTransformed = 'https://res.cloudinary.com/demo/image/upload/w_800,f_jpg/v123/shades-of-sg/frames/abc.png';
     expect(optimizeImageUrlForAssembly(alreadyTransformed)).toBe(alreadyTransformed);

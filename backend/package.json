@@ -5,7 +5,7 @@
   "main": "server.js",
   "scripts": {
     "dev": "nodemon server.js",
-    "start": "node server.js",
+    "start": "node --max-old-space-size=256 server.js",
     "lint": "eslint .",
     "test": "jest --runInBand",
     "seed:mock": "node scripts/seedMockJob.js",

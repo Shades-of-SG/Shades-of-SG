@@ -19,7 +19,7 @@ function optimizeImageUrlForAssembly(url) {
   if (!match) return url
   const [, prefix, rest] = match
   if (/^[^/]*w_\d+/i.test(rest)) return url
-  return `${prefix}w_1280,h_720,c_fill,f_jpg,q_auto:good/${rest}`
+  return `${prefix}w_960,h_540,c_fill,f_jpg,q_auto:good/${rest}`
 }
 
 /**
@@ -227,8 +227,8 @@ async function assembleVideo(jobId, songId, burnCaptionsOrOptions = false) {
     const escapedSrtPath = escapePathForFFmpeg(srtPath)
 
     const filters = [
-      'scale=1280:720:force_original_aspect_ratio=decrease',
-      'pad=1280:720:(ow-iw)/2:(oh-ih)/2',
+      'scale=960:540:force_original_aspect_ratio=decrease',
+      'pad=960:540:(ow-iw)/2:(oh-ih)/2',
     ]
     if (hasSubtitles) {
       filters.push(`subtitles=filename='${escapedSrtPath}'`)
@@ -236,12 +236,15 @@ async function assembleVideo(jobId, songId, burnCaptionsOrOptions = false) {
     filters.push('format=yuv420p')
 
     const outputOptions = [
+      '-filter_threads', '1',
+      '-filter_complex_threads', '1',
+      '-threads', '1',
       '-c:v', 'libx264',
       '-preset', 'ultrafast',
       '-tune', 'stillimage',
-      '-crf', '24',
-      '-threads', '1',
-      '-r', '15',
+      '-crf', '25',
+      '-x264-params', 'threads=1:lookahead-threads=1:rc-lookahead=0:bframes=0:ref=1',
+      '-r', '10',
       '-vf', filters.join(','),
       '-pix_fmt', 'yuv420p',
       '-c:a', 'aac',
@@ -254,8 +257,9 @@ async function assembleVideo(jobId, songId, burnCaptionsOrOptions = false) {
     await new Promise((resolve, reject) => {
       ffmpeg()
         .input(concatPath)
-        .inputOptions(['-f concat', '-safe 0'])
+        .inputOptions(['-threads', '1', '-f', 'concat', '-safe', '0'])
         .input(localMp3Path)
+        .inputOptions(['-threads', '1'])
         // Video Codec, frame rate, pixel format, and burn subtitles conditionally
         .outputOptions(outputOptions)
         .output(finalMp4Path)

@@ -58,11 +58,13 @@ async function generateSingleFrame(prompt) {
         prompt: safePrompt,
         size: '1792x1024',
         quality: 'auto',
+        output_format: 'jpeg',
+        output_compression: 85,
         n: 1,
       })
 
       if (response.data?.[0]?.b64_json) {
-        openAiImageUrl = 'data:image/png;base64,' + response.data[0].b64_json
+        openAiImageUrl = 'data:image/jpeg;base64,' + response.data[0].b64_json
       } else {
         openAiImageUrl = response.data?.[0]?.url || response.data?.[0]?.image_url || response.data?.[0]?.asset_url || response.data?.[0]?.link
         if (!openAiImageUrl && typeof response.data?.[0] === 'string') openAiImageUrl = response.data[0]

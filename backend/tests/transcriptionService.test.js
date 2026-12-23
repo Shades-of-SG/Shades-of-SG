@@ -164,6 +164,38 @@ describe('transcription service', () => {
         expect(result.segments).toEqual([{ start: 0.25, end: 6.5, text: 'Line one' }]);
     });
 
+    test('splits coarse fallback Whisper segments into short sub-second lyric blocks clamped to duration', async () => {
+        mockSuccessfulTranscription({
+            text: "you're feeling kind of down from all of this emotions you're keeping inside I stop living in your thoughts what a sick emotion keeping you up yeah so you could be wrong",
+            words: [],
+            segments: [
+                { id: 0, start: 0, end: 11, text: "you're feeling kind of down from all of this emotions you're keeping inside" },
+                { id: 1, start: 11, end: 25, text: 'I stop living in your thoughts what a sick emotion keeping you up yeah' },
+                { id: 2, start: 25, end: 29, text: 'so you could be wrong' },
+            ],
+        });
+
+        const result = await transcribeMediaBuffer({
+            fileName: 'song.mp3',
+            maxDurationSecs: 28,
+            mediaBuffer: Buffer.from('test audio'),
+            mimeType: 'audio/mpeg',
+        });
+
+        expect(result.segments.length).toBeGreaterThanOrEqual(6);
+        expect(result.segments[0].start).toBe(0);
+        expect(result.segments[result.segments.length - 1].end).toBe(28);
+        expect(result.segments.some((seg) => !Number.isInteger(seg.end))).toBe(true);
+        for (const seg of result.segments) {
+            expect(seg.id).toBeUndefined();
+            expect(seg.text.split(/\s+/).length).toBeLessThanOrEqual(7);
+            expect(seg.end).toBeLessThanOrEqual(28);
+        }
+        expect(result.segments.map((seg) => seg.text).join(' ')).toBe(
+            "you're feeling kind of down from all of this emotions you're keeping inside I stop living in your thoughts what a sick emotion keeping you up yeah so you could be wrong"
+        );
+    });
+
     test('buildTimedSegmentsFromWords returns empty array for missing or invalid words', () => {
         expect(buildTimedSegmentsFromWords(null)).toEqual([]);
         expect(buildTimedSegmentsFromWords([])).toEqual([]);

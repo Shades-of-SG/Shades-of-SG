@@ -74,6 +74,7 @@ router.post('/lyrics', requireCreator, async (req, res, next) => {
                 const mediaBuffer = await fs.readFile(extractedAudio.filePath);
                 const result = await transcribeMediaBuffer({
                     fileName: extractedAudio.fileName,
+                    maxDurationSecs: ownedSong?.durationSecs || null,
                     mediaBuffer,
                     mimeType: extractedAudio.mimeType,
                 });
@@ -105,6 +106,7 @@ router.post('/lyrics', requireCreator, async (req, res, next) => {
             const mediaBuffer = Buffer.from(await mediaResponse.arrayBuffer());
             const result = await transcribeMediaBuffer({
                 fileName: path.basename(url.pathname) || 'uploaded-media.mp4',
+                maxDurationSecs: ownedSong?.durationSecs || null,
                 mediaBuffer,
                 mimeType: mediaResponse.headers.get('content-type')?.split(';')[0] || 'video/mp4',
             });

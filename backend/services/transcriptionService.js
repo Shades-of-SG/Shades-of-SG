@@ -144,31 +144,119 @@ function buildTimedSegmentsFromWords(rawWords, maxDurationSecs = null) {
     return segments;
 }
 
-function normalizeFallbackSegments(rawSegments, maxDurationSecs = null) {
-    if (!Array.isArray(rawSegments)) return [];
-    const hasMaxDuration = Number.isFinite(maxDurationSecs) && maxDurationSecs > 0;
+const PHRASE_BREAK_STARTERS = new Set([
+    'and',
+    'but',
+    'cause',
+    "'cause",
+    'from',
+    'i',
+    "i'd",
+    "i'll",
+    "i'm",
+    "i've",
+    'if',
+    'in',
+    'oh',
+    'so',
+    'that',
+    'then',
+    'we',
+    "we're",
+    'what',
+    'when',
+    'where',
+    'who',
+    'with',
+    'you',
+    "you're",
+]);
 
-    return rawSegments
-        .map((seg) => {
-            const text = String(seg?.text || '').trim();
-            if (!text) return null;
-            let start = Math.max(0, Number(seg?.start) || 0);
-            let end = Math.max(start, Number(seg?.end) || start);
-            if (hasMaxDuration) {
-                start = Math.min(start, maxDurationSecs);
-                end = Math.min(end, maxDurationSecs);
+function splitLongFallbackSegment(seg, maxDurationSecs = null) {
+    const text = String(seg?.text || '').trim();
+    if (!text) return [];
+
+    const hasMaxDuration = Number.isFinite(maxDurationSecs) && maxDurationSecs > 0;
+    let start = Math.max(0, Number(seg?.start) || 0);
+    let end = Math.max(start, Number(seg?.end) || start);
+    if (hasMaxDuration) {
+        start = Math.min(start, maxDurationSecs);
+        end = Math.min(end, maxDurationSecs);
+    }
+    end = Math.max(start, end);
+
+    const words = text.split(/\s+/).filter(Boolean);
+    if (words.length <= 7 && (end - start) <= 4.2) {
+        return [{
+            start: Number(start.toFixed(2)),
+            end: Number(end.toFixed(2)),
+            text: words.join(' '),
+        }];
+    }
+
+    const chunks = [];
+    let current = [];
+
+    for (let i = 0; i < words.length; i += 1) {
+        const word = words[i];
+        const prevWord = current[current.length - 1] || '';
+        const normalizedWord = word.toLowerCase().replace(/^[^a-z']+|[^a-z']+$/g, '');
+
+        if (current.length > 0) {
+            const shouldBreak = current.length >= 6
+                || (current.length >= 4 && PHRASE_BREAK_STARTERS.has(normalizedWord))
+                || (current.length >= 3 && /[,.;:!?]$/.test(prevWord));
+            if (shouldBreak) {
+                chunks.push(current);
+                current = [];
             }
-            return {
-                ...seg,
-                start: Number(start.toFixed(2)),
-                end: Number(end.toFixed(2)),
-                text,
-            };
-        })
-        .filter(Boolean);
+        }
+
+        current.push(word);
+    }
+
+    if (current.length > 0) {
+        if (current.length <= 2 && chunks.length > 0 && chunks[chunks.length - 1].length <= 5) {
+            chunks[chunks.length - 1].push(...current);
+        } else {
+            chunks.push(current);
+        }
+    }
+
+    const texts = chunks.map((chunk) => chunk.join(' '));
+    const weights = texts.map((chunkText) => Math.max(1, chunkText.length));
+    const totalWeight = weights.reduce((sum, w) => sum + w, 0);
+    const totalDuration = end - start;
+    const roundedStart = Number(start.toFixed(2));
+    const roundedEnd = Number(end.toFixed(2));
+
+    let cursorWeight = 0;
+    let prevEnd = roundedStart;
+
+    return texts.map((chunkText, idx) => {
+        const segStart = idx === 0 ? roundedStart : prevEnd;
+        cursorWeight += weights[idx];
+        const rawEnd = idx === texts.length - 1
+            ? roundedEnd
+            : start + (totalDuration * (cursorWeight / totalWeight));
+        const segEnd = idx === texts.length - 1
+            ? Math.max(segStart, roundedEnd)
+            : Math.min(roundedEnd, Math.max(segStart, Number(rawEnd.toFixed(2))));
+        prevEnd = segEnd;
+        return {
+            start: segStart,
+            end: segEnd,
+            text: chunkText,
+        };
+    });
 }
 
-async function transcribeMediaBuffer({ fileName, mediaBuffer, mimeType }) {
+function normalizeFallbackSegments(rawSegments, maxDurationSecs = null) {
+    if (!Array.isArray(rawSegments)) return [];
+    return rawSegments.flatMap((seg) => splitLongFallbackSegment(seg, maxDurationSecs));
+}
+
+async function transcribeMediaBuffer({ fileName, mediaBuffer, mimeType, maxDurationSecs = null }) {
     const whisper = getWhisperClient();
 
     if (!mediaBuffer || !fileName || !mimeType) {
@@ -214,11 +302,18 @@ async function transcribeMediaBuffer({ fileName, mediaBuffer, mimeType }) {
     }
 
     const rawDuration = Number(responseBody.duration);
-    const audioDuration = Number.isFinite(rawDuration) && rawDuration > 0 ? rawDuration : null;
+    const whisperDuration = Number.isFinite(rawDuration) && rawDuration > 0 ? rawDuration : null;
+    const configuredMaxDuration = Number(maxDurationSecs);
+    const validMaxDuration = Number.isFinite(configuredMaxDuration) && configuredMaxDuration > 0 ? configuredMaxDuration : null;
+    const audioDuration = whisperDuration && validMaxDuration
+        ? Math.min(whisperDuration, validMaxDuration)
+        : (whisperDuration || validMaxDuration);
     const wordSegments = buildTimedSegmentsFromWords(responseBody.words, audioDuration);
     const segments = wordSegments.length > 0
         ? wordSegments
         : normalizeFallbackSegments(responseBody.segments || [], audioDuration);
+
+    console.log(`[Whisper] Transcribed ${fileName}: words=${Array.isArray(responseBody.words) ? responseBody.words.length : 0}, rawSegments=${Array.isArray(responseBody.segments) ? responseBody.segments.length : 0}, finalBlocks=${segments.length}, duration=${audioDuration ?? 'unknown'}`);
 
     const formattedLyrics = segments.length > 0
         ? segments
@@ -481,6 +576,7 @@ function generateFallbackSegmentsFromLyrics(rawLyrics, totalDurationSecs = 30) {
 module.exports = {
     buildTimedSegmentsFromWords,
     DEFAULT_TRANSCRIPTION_MODEL,
+    splitLongFallbackSegment,
     formatLyricsDraft,
     generateFallbackSegmentsFromLyrics,
     getTranscriptionConfigStatus,
