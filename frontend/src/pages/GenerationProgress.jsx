@@ -793,6 +793,14 @@ export default function GenerationProgress() {
   const status = jobData?.status || 'QUEUED'
   const sceneSegments = jobData?.song?.sceneSegments || []
   const isAwaitingReview = status === 'AWAITING_REVIEW'
+  const song = jobData?.song
+  const hasAudio = Boolean(song?.audioUrl || song?.videoUrl)
+  const hasTranscription = Array.isArray(song?.transcriptionSegments) && song.transcriptionSegments.length > 0
+  const hasScenes = sceneSegments.length > 0
+  const phase1Complete = status === 'COMPLETED' || isAwaitingReview || hasScenes || (hasAudio && hasTranscription)
+  const totalFrames = sceneSegments.length
+  const generatedFrames = sceneSegments.filter(s => (s.generatedFrames && s.generatedFrames.length > 0) || Boolean(s.imageUrl)).length
+  const framesDone = totalFrames > 0 && generatedFrames === totalFrames
 
   const renderStatusTag = (label, type = 'waiting') => {
     const icons = {
@@ -811,32 +819,29 @@ export default function GenerationProgress() {
   }
 
   const getPhaseStatus = (phaseNum) => {
-    const hasScenes = sceneSegments && sceneSegments.length > 0
-    const totalFrames = sceneSegments?.length || 0
-    const generatedFrames = sceneSegments?.filter(s => (s.generatedFrames && s.generatedFrames.length > 0) || Boolean(s.imageUrl)).length || 0
-    const framesDone = totalFrames > 0 && generatedFrames === totalFrames
-
     if (phaseNum === 1) {
+      if (phase1Complete) return renderStatusTag('Completed', 'completed')
       if (status === 'FAILED') return renderStatusTag('Failed', 'failed')
-      return renderStatusTag('Completed', 'completed')
+      return renderStatusTag('Processing...', 'processing')
     }
     if (phaseNum === 2) {
       if (isAwaitingReview) return renderStatusTag('Awaiting Review', 'review')
       if (hasScenes) return renderStatusTag('Completed', 'completed')
-      if (status === 'FAILED') return renderStatusTag('Failed', 'failed')
+      if (status === 'FAILED') return renderStatusTag(phase1Complete ? 'Failed' : 'Skipped', 'failed')
+      if (!phase1Complete) return renderStatusTag('Waiting', 'waiting')
       return renderStatusTag('Processing...', 'processing')
     }
     if (phaseNum === 3) {
       if (isAwaitingReview) return renderStatusTag('Waiting', 'waiting')
       if (framesDone) return renderStatusTag('Completed', 'completed')
-      if (status === 'FAILED') return renderStatusTag('Failed', 'failed')
+      if (status === 'FAILED') return renderStatusTag(hasScenes ? 'Failed' : 'Skipped', 'failed')
       if (hasScenes) return renderStatusTag(`${generatedFrames}/${totalFrames} Frames`, 'processing')
       return renderStatusTag('Waiting', 'waiting')
     }
     if (phaseNum === 4) {
       if (isAwaitingReview) return renderStatusTag('Waiting', 'waiting')
       if (status === 'COMPLETED') return renderStatusTag('Completed', 'completed')
-      if (status === 'FAILED') return renderStatusTag('Failed', 'failed')
+      if (status === 'FAILED') return renderStatusTag(framesDone ? 'Failed' : 'Skipped', 'failed')
       if (framesDone) return renderStatusTag('Stitching...', 'processing')
       return renderStatusTag('Waiting', 'waiting')
     }
@@ -946,7 +951,7 @@ export default function GenerationProgress() {
                 </Link>
               </div>
             </div>
-          ) : !isAwaitingReview ? (
+          ) : status !== 'FAILED' && !isAwaitingReview ? (
             <p className="gp-processing-copy">Video is currently processing...</p>
           ) : null}
         </div>
@@ -977,13 +982,28 @@ export default function GenerationProgress() {
 
           {isPhase1Expanded && (
             <div className="gp-phase-body">
-              <div className="gp-phase-outcome">
-                <CheckCircle aria-hidden="true" className="gp-outcome-icon is-success" size={32} />
-                <div>
-                  <h3 className="gp-outcome-title">Audio &amp; Lyric Extraction Complete</h3>
-                  <p className="gp-outcome-copy is-success">Audio stream uploaded and timed lyric transcription segments successfully created.</p>
+              {phase1Complete ? (
+                <div className="gp-phase-outcome">
+                  <CheckCircle aria-hidden="true" className="gp-outcome-icon is-success" size={32} />
+                  <div>
+                    <h3 className="gp-outcome-title">Audio &amp; Lyric Extraction Complete</h3>
+                    <p className="gp-outcome-copy is-success">Audio stream uploaded and timed lyric transcription segments successfully created.</p>
+                  </div>
                 </div>
-              </div>
+              ) : status === 'FAILED' ? (
+                <div className="gp-phase-outcome">
+                  <AlertCircle aria-hidden="true" className="gp-outcome-icon is-error" size={32} />
+                  <div>
+                    <h3 className="gp-outcome-title">Audio &amp; Lyric Extraction Failed</h3>
+                    <p className="gp-outcome-copy is-error">{jobData?.errorMessage || 'Audio extraction or lyric transcription failed before scene planning could start.'}</p>
+                  </div>
+                </div>
+              ) : (
+                <div className="gp-phase-waiting">
+                  <Loader2 aria-hidden="true" className="gp-spin gp-spinner" size={32} />
+                  <p>Extracting audio and transcribing lyrics...</p>
+                </div>
+              )}
             </div>
           )}
         </section>
@@ -1043,6 +1063,18 @@ export default function GenerationProgress() {
                       </div>
                     </div>
                   ))}
+                </div>
+              ) : status === 'FAILED' ? (
+                <div className="gp-phase-outcome">
+                  <AlertCircle aria-hidden="true" className={phase1Complete ? 'gp-outcome-icon is-error' : 'gp-outcome-icon is-warning'} size={32} />
+                  <div>
+                    <h3 className="gp-outcome-title">{phase1Complete ? 'Scene Planning Failed' : 'Scene Planning Skipped'}</h3>
+                    <p className={phase1Complete ? 'gp-outcome-copy is-error' : 'gp-outcome-copy is-warning'}>
+                      {phase1Complete
+                        ? (jobData?.errorMessage || 'AI scene planning failed. Retry generation to try again.')
+                        : 'Pipeline failed during Phase 1 before scene planning could begin.'}
+                    </p>
+                  </div>
                 </div>
               ) : (
                 <div className="gp-phase-waiting">
@@ -1112,6 +1144,14 @@ export default function GenerationProgress() {
                     )
                   })}
                 </div>
+              ) : status === 'FAILED' ? (
+                <div className="gp-phase-outcome">
+                  <AlertCircle aria-hidden="true" className="gp-outcome-icon is-warning" size={32} />
+                  <div>
+                    <h3 className="gp-outcome-title">Image Generation Skipped</h3>
+                    <p className="gp-outcome-copy is-warning">Pipeline failed before scenes were created for image generation.</p>
+                  </div>
+                </div>
               ) : (
                 <div className="gp-phase-waiting">
                   <Loader2 aria-hidden="true" className="gp-spin gp-spinner" size={32} />
@@ -1154,13 +1194,23 @@ export default function GenerationProgress() {
                   </div>
                 </div>
               ) : status === 'FAILED' ? (
-                <div className="gp-phase-outcome">
-                  <AlertCircle aria-hidden="true" className="gp-outcome-icon is-error" size={32} />
-                  <div>
-                    <h3 className="gp-outcome-title">Assembly Failed</h3>
-                    <p className="gp-outcome-copy is-error">There was an error stitching the video.</p>
+                framesDone ? (
+                  <div className="gp-phase-outcome">
+                    <AlertCircle aria-hidden="true" className="gp-outcome-icon is-error" size={32} />
+                    <div>
+                      <h3 className="gp-outcome-title">Assembly Failed</h3>
+                      <p className="gp-outcome-copy is-error">There was an error stitching the video.</p>
+                    </div>
                   </div>
-                </div>
+                ) : (
+                  <div className="gp-phase-outcome">
+                    <AlertCircle aria-hidden="true" className="gp-outcome-icon is-warning" size={32} />
+                    <div>
+                      <h3 className="gp-outcome-title">Assembly Skipped</h3>
+                      <p className="gp-outcome-copy is-warning">Pipeline failed before video assembly could begin.</p>
+                    </div>
+                  </div>
+                )
               ) : (sceneSegments.length > 0 && sceneSegments.every(seg => (seg.generatedFrames && seg.generatedFrames.length > 0) || Boolean(seg.imageUrl))) ? (
                 <div className="gp-phase-waiting">
                   <Loader2 aria-hidden="true" className="gp-spin gp-spinner" size={32} />

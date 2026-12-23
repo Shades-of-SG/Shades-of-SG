@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { AuthProvider } from '../context/AuthContext'
@@ -19,6 +19,7 @@ describe('GenerationProgress SceneBlockEditor', () => {
   })
 
   afterEach(() => {
+    cleanup()
     localStorage.clear()
     vi.restoreAllMocks()
     vi.unstubAllGlobals()
@@ -103,5 +104,54 @@ describe('GenerationProgress SceneBlockEditor', () => {
     ])
     expect(confirmPayload.scenes[0].lyrics).toBe('Edited first lyric\nSecond lyric')
     expect(confirmPayload.transcriptionSegments[0].text).toBe('Edited first lyric')
+  })
+
+  it('shows accurate failure and skipped states when Phase 1 fails', async () => {
+    const mockFailedJob = {
+      id: 'job-failed',
+      songId: 'song-failed',
+      status: 'FAILED',
+      errorMessage: 'Unable to run yt-dlp. spawn yt-dlp ENOENT',
+      song: {
+        id: 'song-failed',
+        title: "You'll Be Okay (Luna Test)",
+        artist: 'Jasmine Sokko',
+        audioUrl: null,
+        videoUrl: null,
+        transcriptionSegments: null,
+        sceneSegments: [],
+      },
+    }
+
+    vi.stubGlobal('fetch', vi.fn(async () => jsonResponse({ success: true, data: mockFailedJob })))
+
+    render(
+      <MemoryRouter initialEntries={['/creator/generation/job-failed']}>
+        <AuthProvider>
+          <Routes>
+            <Route element={<GenerationProgress />} path="/creator/generation/:id" />
+          </Routes>
+        </AuthProvider>
+      </MemoryRouter>
+    )
+
+    expect(await screen.findByText('Unable to run yt-dlp. spawn yt-dlp ENOENT')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /Retry \/ Resume Generation/i })).toBeInTheDocument()
+    expect(screen.queryByText('Video is currently processing...')).not.toBeInTheDocument()
+
+    // Expand Phase 1
+    fireEvent.click(screen.getByRole('button', { name: /Phase 1: Audio & Lyric Extraction/i }))
+    expect(screen.getByText('Audio & Lyric Extraction Failed')).toBeInTheDocument()
+    expect(screen.queryByText('Audio & Lyric Extraction Complete')).not.toBeInTheDocument()
+
+    // Expand Phase 2
+    fireEvent.click(screen.getByRole('button', { name: /Phase 2: AI Scene Planning/i }))
+    expect(screen.getByText('Scene Planning Skipped')).toBeInTheDocument()
+    expect(screen.queryByText('Waiting for AI Scene Generation...')).not.toBeInTheDocument()
+
+    // Expand Phase 3
+    fireEvent.click(screen.getByRole('button', { name: /Phase 3: Image Generation/i }))
+    expect(screen.getByText('Image Generation Skipped')).toBeInTheDocument()
+    expect(screen.queryByText('Waiting for scenes before generating frames...')).not.toBeInTheDocument()
   })
 })

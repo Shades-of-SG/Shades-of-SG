@@ -4,8 +4,11 @@ const mockSpawn = jest.fn();
 jest.mock('child_process', () => ({ spawn: mockSpawn }));
 
 const fs = require('fs');
+const os = require('os');
+const path = require('path');
 
-const { getCookieArgs, getYouTubeMetadata, runYtDlp } = require('../services/audioExtractionService');
+const { getCookieArgs, getYouTubeMetadata, resolveYtDlpCommand, runYtDlp } = require('../services/audioExtractionService');
+const { ensureYtDlpBinary, getManagedYtDlpPath, getReleaseAssetName } = require('../scripts/ensureYtDlp');
 
 function mockProcess() {
     const child = new EventEmitter();
@@ -64,5 +67,57 @@ describe('YouTube extraction configuration', () => {
             message: 'YouTube blocked audio extraction from this server. Configure fresh YouTube cookies on the backend, then retry, or upload the audio file instead.',
             status: 502,
         });
+    });
+
+    test('prefers YT_DLP_PATH override and falls back cleanly when unset', () => {
+        process.env.YT_DLP_PATH = '/custom/bin/yt-dlp';
+        expect(resolveYtDlpCommand()).toBe('/custom/bin/yt-dlp');
+
+        delete process.env.YT_DLP_PATH;
+        const resolved = resolveYtDlpCommand();
+        const managed = getManagedYtDlpPath();
+        expect([managed, 'yt-dlp']).toContain(resolved);
+    });
+
+    test('selects the right release asset and managed binary path per platform', () => {
+        expect(getReleaseAssetName('linux', 'x64')).toBe('yt-dlp_linux');
+        expect(getReleaseAssetName('linux', 'arm64')).toBe('yt-dlp_linux_aarch64');
+        expect(getReleaseAssetName('darwin', 'arm64')).toBe('yt-dlp_macos');
+        expect(getReleaseAssetName('win32', 'x64')).toBe('yt-dlp.exe');
+        expect(getManagedYtDlpPath('linux', '/app/backend')).toBe(path.join('/app/backend', 'bin', 'yt-dlp'));
+        expect(getManagedYtDlpPath('win32', '/app/backend')).toBe(path.join('/app/backend', 'yt-dlp.exe'));
+    });
+
+    test('downloads yt-dlp binary once into managed path and reuses it on subsequent calls', async () => {
+        delete process.env.YT_DLP_PATH;
+        const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'yt-dlp-test-'));
+        const fetchImpl = jest.fn().mockResolvedValue({
+            arrayBuffer: async () => Buffer.from('fake-yt-dlp-binary'),
+            ok: true,
+        });
+
+        try {
+            const firstPath = await ensureYtDlpBinary({
+                arch: 'x64',
+                baseDir: tempDir,
+                fetchImpl,
+                platform: 'linux',
+            });
+            const secondPath = await ensureYtDlpBinary({
+                arch: 'x64',
+                baseDir: tempDir,
+                fetchImpl,
+                platform: 'linux',
+            });
+
+            const expectedPath = path.join(tempDir, 'bin', 'yt-dlp');
+            expect(firstPath).toBe(expectedPath);
+            expect(secondPath).toBe(expectedPath);
+            expect(fetchImpl).toHaveBeenCalledTimes(1);
+            expect(fetchImpl.mock.calls[0][0]).toContain('yt-dlp_linux');
+            expect(fs.readFileSync(expectedPath, 'utf8')).toBe('fake-yt-dlp-binary');
+        } finally {
+            fs.rmSync(tempDir, { force: true, recursive: true });
+        }
     });
 });

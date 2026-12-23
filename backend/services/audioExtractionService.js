@@ -3,15 +3,41 @@ const fsSync = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawn } = require('child_process');
+const { ensureYtDlpBinary, getManagedYtDlpPath } = require('../scripts/ensureYtDlp');
 
 const TEMP_DIR = path.join(__dirname, '..', 'storage', 'temp');
 const YOUTUBE_URL_PATTERN = /^https?:\/\/(www\.)?(youtube\.com|youtu\.be)\//i;
 const YOUTUBE_ID_PATTERN = /^[a-zA-Z0-9_-]{11}$/;
-const DEFAULT_YT_DLP_COMMAND = process.env.YT_DLP_PATH || 'yt-dlp';
 const MAX_YOUTUBE_AUDIO_BYTES = 24 * 1024 * 1024;
 const RENDER_COOKIE_PATH = '/etc/secrets/cookies.txt';
 const LOCAL_COOKIE_PATH = path.resolve(process.cwd(), 'cookies.txt');
 const TEMP_COOKIE_PATH = path.join(os.tmpdir(), 'cookies.txt');
+
+let pendingDownloadPromise = null;
+
+function resolveYtDlpCommand() {
+    const configuredPath = process.env.YT_DLP_PATH?.trim();
+    if (configuredPath) return configuredPath;
+
+    const managedPath = getManagedYtDlpPath();
+    if (fsSync.existsSync(managedPath)) return managedPath;
+
+    return 'yt-dlp';
+}
+
+function canAutoInstallYtDlp() {
+    return !process.env.YT_DLP_PATH?.trim() && process.env.NODE_ENV !== 'test';
+}
+
+async function ensureRuntimeYtDlp() {
+    if (!canAutoInstallYtDlp()) return resolveYtDlpCommand();
+    if (!pendingDownloadPromise) {
+        pendingDownloadPromise = ensureYtDlpBinary().finally(() => {
+            pendingDownloadPromise = null;
+        });
+    }
+    return pendingDownloadPromise;
+}
 
 const MIME_TYPES_BY_EXTENSION = {
     m4a: 'audio/mp4',
@@ -22,10 +48,11 @@ const MIME_TYPES_BY_EXTENSION = {
 
 function getAudioExtractionConfigStatus() {
     return {
+        binaryReady: Boolean(process.env.YT_DLP_PATH?.trim() || fsSync.existsSync(getManagedYtDlpPath())),
         cookiesConfigured: getCookieArgs().length > 0,
         jsRuntime: 'node',
         maxFileSizeMb: MAX_YOUTUBE_AUDIO_BYTES / (1024 * 1024),
-        tool: DEFAULT_YT_DLP_COMMAND,
+        tool: resolveYtDlpCommand(),
     };
 }
 
@@ -77,56 +104,73 @@ function createYtDlpFailure(stderr, fallbackMessage) {
 
 function getYouTubeMetadata(youtubeUrl) {
   return new Promise((resolve, reject) => {
-    const child = spawn(DEFAULT_YT_DLP_COMMAND, [
-      ...getCommonYtDlpArgs(),
-      ...getCookieArgs(),
-      '--dump-single-json',
-      youtubeUrl,
-    ], {
-      windowsHide: true,
-    })
+    const attempt = (command, hasRetried = false) => {
+      const child = spawn(command, [
+        ...getCommonYtDlpArgs(),
+        ...getCookieArgs(),
+        '--dump-single-json',
+        youtubeUrl,
+      ], {
+        windowsHide: true,
+      })
 
-    let stdout = ''
-    let stderr = ''
+      let stdout = ''
+      let stderr = ''
 
-    child.stdout.on('data', (chunk) => {
-      stdout += chunk.toString()
-    })
+      child.stdout.on('data', (chunk) => {
+        stdout += chunk.toString()
+      })
 
-    child.stderr.on('data', (chunk) => {
-      stderr += chunk.toString()
-    })
+      child.stderr.on('data', (chunk) => {
+        stderr += chunk.toString()
+      })
 
-    child.on('error', (error) => {
-      const extractionError = new Error(
-        `Unable to run yt-dlp. ${error.message}`
-      )
-      extractionError.status = 503
-      reject(extractionError)
-    })
+      child.on('error', (error) => {
+        if (error.code === 'ENOENT' && !hasRetried && canAutoInstallYtDlp()) {
+          ensureRuntimeYtDlp()
+            .then((downloadedPath) => attempt(downloadedPath, true))
+            .catch((installError) => {
+              const extractionError = new Error(
+                `Unable to run yt-dlp. ${error.message} (Auto-install failed: ${installError.message})`
+              )
+              extractionError.status = 503
+              reject(extractionError)
+            })
+          return
+        }
 
-    child.on('close', (code) => {
-      if (code !== 0) {
-        reject(createYtDlpFailure(stderr, `YouTube metadata extraction failed with exit code ${code}.`))
-        return
-      }
-
-      try {
-        const data = JSON.parse(stdout)
-
-        resolve({
-          durationSecs: Math.round(Number(data.duration) || 0),
-          title: String(data.title || ''),
-          videoId: String(data.id || ''),
-        })
-      } catch {
         const extractionError = new Error(
-          'Unable to read YouTube metadata.'
+          `Unable to run yt-dlp. ${error.message}`
         )
-        extractionError.status = 502
+        extractionError.status = 503
         reject(extractionError)
-      }
-    })
+      })
+
+      child.on('close', (code) => {
+        if (code !== 0) {
+          reject(createYtDlpFailure(stderr, `YouTube metadata extraction failed with exit code ${code}.`))
+          return
+        }
+
+        try {
+          const data = JSON.parse(stdout)
+
+          resolve({
+            durationSecs: Math.round(Number(data.duration) || 0),
+            title: String(data.title || ''),
+            videoId: String(data.id || ''),
+          })
+        } catch {
+          const extractionError = new Error(
+            'Unable to read YouTube metadata.'
+          )
+          extractionError.status = 502
+          reject(extractionError)
+        }
+      })
+    }
+
+    attempt(resolveYtDlpCommand())
   })
 }
 
@@ -257,35 +301,52 @@ function getYoutubeVideoId(youtubeUrl) {
 
 function runYtDlp(args) {
     return new Promise((resolve, reject) => {
-        const process = spawn(DEFAULT_YT_DLP_COMMAND, [
-            ...getCommonYtDlpArgs(),
-            ...getCookieArgs(),
-            ...args,
-        ], {
-            windowsHide: true,
-        });
-        let stderr = '';
+        const attempt = (command, hasRetried = false) => {
+            const child = spawn(command, [
+                ...getCommonYtDlpArgs(),
+                ...getCookieArgs(),
+                ...args,
+            ], {
+                windowsHide: true,
+            });
+            let stderr = '';
 
-        process.stderr.on('data', (chunk) => {
-            stderr += chunk.toString();
-        });
+            child.stderr.on('data', (chunk) => {
+                stderr += chunk.toString();
+            });
 
-        process.on('error', (error) => {
-            const extractionError = new Error(
-                `Unable to run yt-dlp. Install yt-dlp or set YT_DLP_PATH in backend/.env. ${error.message}`
-            );
-            extractionError.status = 503;
-            reject(extractionError);
-        });
+            child.on('error', (error) => {
+                if (error.code === 'ENOENT' && !hasRetried && canAutoInstallYtDlp()) {
+                    ensureRuntimeYtDlp()
+                        .then((downloadedPath) => attempt(downloadedPath, true))
+                        .catch((installError) => {
+                            const extractionError = new Error(
+                                `Unable to run yt-dlp. Install yt-dlp or set YT_DLP_PATH in backend/.env. ${error.message} (Auto-install failed: ${installError.message})`
+                            );
+                            extractionError.status = 503;
+                            reject(extractionError);
+                        });
+                    return;
+                }
 
-        process.on('close', (code) => {
-            if (code === 0) {
-                resolve();
-                return;
-            }
+                const extractionError = new Error(
+                    `Unable to run yt-dlp. Install yt-dlp or set YT_DLP_PATH in backend/.env. ${error.message}`
+                );
+                extractionError.status = 503;
+                reject(extractionError);
+            });
 
-            reject(createYtDlpFailure(stderr, `YouTube audio extraction failed with exit code ${code}.`));
-        });
+            child.on('close', (code) => {
+                if (code === 0) {
+                    resolve();
+                    return;
+                }
+
+                reject(createYtDlpFailure(stderr, `YouTube audio extraction failed with exit code ${code}.`));
+            });
+        };
+
+        attempt(resolveYtDlpCommand());
     });
 }
 
@@ -311,5 +372,6 @@ module.exports = {
     getAudioExtractionConfigStatus,
     getCookieArgs,
     getYouTubeMetadata,
+    resolveYtDlpCommand,
     runYtDlp,
 };
