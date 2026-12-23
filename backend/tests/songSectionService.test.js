@@ -46,7 +46,7 @@ test('rejects lyrics invented outside the Whisper transcript', () => {
   expect(() => validateSongSections({ sections: invented }, { durationSecs: 30, transcriptSegments })).toThrow('not present')
 })
 
-test('retries one malformed DeepSeek response then returns validated sections', async () => {
+test('retries one malformed OpenAI response then returns validated sections', async () => {
   const create = jest.fn()
     .mockResolvedValueOnce({ choices: [{ message: { content: '{bad' } }] })
     .mockResolvedValueOnce(response(validSections()))
@@ -55,14 +55,45 @@ test('retries one malformed DeepSeek response then returns validated sections', 
   expect(create).toHaveBeenCalledTimes(2)
   expect(result[1].label).toBe('Chorus 1')
   expect(create.mock.calls[0][0]).toMatchObject({
-    model: 'deepseek-v4-pro', response_format: { type: 'json_object' }, thinking: { type: 'disabled' },
+    model: 'gpt-6-luna',
+    reasoning_effort: 'none',
+    response_format: { type: 'json_object' },
+    max_completion_tokens: 4096,
   })
+  expect(create.mock.calls[0][0]).not.toHaveProperty('thinking')
+  expect(create.mock.calls[0][0]).not.toHaveProperty('max_tokens')
 })
 
-test('fails after one retry when DeepSeek returns empty responses', async () => {
+test('falls back to gpt-6.1-terra when gpt-6-luna fails with a 429 error', async () => {
+  const rateLimitError = new Error('Rate limit exceeded')
+  rateLimitError.status = 429
+  const create = jest.fn()
+    .mockRejectedValueOnce(rateLimitError)
+    .mockResolvedValueOnce(response(validSections()))
+  const result = await recommendSongSections({ client: { chat: { completions: { create } } }, durationSecs: 30, segments: transcriptSegments })
+
+  expect(create).toHaveBeenCalledTimes(2)
+  expect(create.mock.calls[0][0].model).toBe('gpt-6-luna')
+  expect(create.mock.calls[1][0].model).toBe('gpt-6.1-terra')
+  expect(result[1].label).toBe('Chorus 1')
+})
+
+test('fails fast without fallback on 401 authentication errors', async () => {
+  const authError = new Error('Invalid API key')
+  authError.status = 401
+  const create = jest.fn().mockRejectedValueOnce(authError)
+
+  await expect(recommendSongSections({ client: { chat: { completions: { create } } }, durationSecs: 30, segments: transcriptSegments })).rejects.toMatchObject({ status: 401 })
+  expect(create).toHaveBeenCalledTimes(1)
+})
+
+test('fails after primary retry and fallback when OpenAI returns empty responses', async () => {
   const create = jest.fn().mockResolvedValue({ choices: [{ message: { content: '' } }] })
   await expect(recommendSongSections({ client: { chat: { completions: { create } } }, durationSecs: 30, segments: transcriptSegments })).rejects.toThrow('empty response')
-  expect(create).toHaveBeenCalledTimes(2)
+  expect(create).toHaveBeenCalledTimes(3)
+  expect(create.mock.calls[0][0].model).toBe('gpt-6-luna')
+  expect(create.mock.calls[1][0].model).toBe('gpt-6-luna')
+  expect(create.mock.calls[2][0].model).toBe('gpt-6.1-terra')
 })
 
 test('does not overwrite creator-confirmed recommendations', async () => {

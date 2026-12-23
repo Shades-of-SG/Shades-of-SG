@@ -151,11 +151,9 @@ export default function Studio() {
       .then((data) => {
         const whisperConfigured = Boolean(data.configured)
         const sectionsConfigured = data.sectionAnalysis ? Boolean(data.sectionAnalysis.configured) : true
-        const error = !whisperConfigured
-          ? 'Add OPENAI_API_KEY for Whisper transcription.'
-          : !sectionsConfigured
-            ? 'Add DEEPSEEK_API_KEY for song-section recommendations.'
-            : ''
+        const error = !whisperConfigured || !sectionsConfigured
+          ? 'Add OPENAI_API_KEY for Whisper transcription and song-section recommendations.'
+          : ''
         setTranscriptionStatus({ configured: whisperConfigured && sectionsConfigured, error })
       })
       .catch(() => setTranscriptionStatus({ configured: false, error: 'Unable to reach the transcription backend.' }))

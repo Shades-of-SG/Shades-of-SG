@@ -535,7 +535,7 @@ export default function VideoEditor() {
   // ── AI Copilot Handlers ──
 
   /**
-   * Sends the natural language command to DeepSeek, appends to log,
+   * Sends the natural language command to OpenAI, appends to log,
    * highlights affected filmstrip thumbnails, sets the pending patch for preview.
    */
   const handleSendCopilotCommand = useCallback(async () => {

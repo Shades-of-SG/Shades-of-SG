@@ -18,8 +18,9 @@
   - Legacy Supabase project `Shades-of-SG` (`kawilmeicguqhdlkbahu`) is inactive/retired — ignore it.
 
 ## AI Provider Defaults
-- **DeepSeek:** `deepseek-v4-pro` (via `DEFAULT_DEEPSEEK_MODEL` in `backend/services/deepseekClient.js`) or `deepseek-flash`, always passing `thinking: { type: 'disabled' }` on JSON calls. Do NOT reintroduce retired `deepseek-chat` or `deepseek-reasoner`.
-- **OpenAI:** `whisper-1` for transcription; `gpt-image-2` primary and `gpt-image-2.5-flare` fallback (`1792x1024`) for image generation. Do NOT reintroduce unavailable `gpt-image-1-mini`.
+- **OpenAI only (`OPENAI_API_KEY`):**
+  - Text/JSON: `gpt-6-luna` primary (`OPENAI_TEXT_MODEL`, default in `backend/services/openaiTextClient.js`) and `gpt-6.1-terra` fallback (`OPENAI_TEXT_FALLBACK_MODEL`), via `backend/services/openaiJsonService.js`, passing `reasoning_effort: 'none'` and `max_completion_tokens`. Do NOT reintroduce DeepSeek or deprecated `gpt-4o-mini` / `gpt-5.4-nano`.
+  - Audio & Image: `whisper-1` for transcription; `gpt-image-2` primary and `gpt-image-2.5-flare` fallback (`1792x1024`) for image generation. Do NOT reintroduce unavailable `gpt-image-1-mini`.
 
 ## Local Tooling Gotchas
 - On Windows PowerShell here, `npm.ps1` and `npx.ps1` are blocked by execution policy — use `npm.cmd` and `npx.cmd`.

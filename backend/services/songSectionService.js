@@ -1,4 +1,4 @@
-const { requestDeepSeekJson } = require('./deepseekJsonService')
+const { requestOpenAiJson } = require('./openaiJsonService')
 
 const SECTION_TYPES = Object.freeze([
   'intro', 'verse', 'pre_chorus', 'chorus', 'post_chorus', 'bridge',
@@ -140,7 +140,7 @@ async function recommendSongSections({ durationSecs, segments = [], client } = {
   }
 
   const prompt = sectionPrompt({ durationSecs: resolvedDuration, segments: usableSegments })
-  return requestDeepSeekJson({
+  return requestOpenAiJson({
     ...(client ? { client } : {}),
     purpose: 'song-section recommendation',
     system: prompt.system,

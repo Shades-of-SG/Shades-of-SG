@@ -28,8 +28,8 @@ beforeAll(async () => {
 })
 
 
-jest.mock('../services/deepseekJsonService', () => ({
-  requestDeepSeekJson: jest.fn().mockResolvedValue({
+jest.mock('../services/openaiJsonService', () => ({
+  requestOpenAiJson: jest.fn().mockResolvedValue({
     bpm: 120, offsetMs: 10, notes: [{ startMs: 1000, lane: 1, type: 'tap' }],
   }),
 }))

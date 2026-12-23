@@ -1,6 +1,5 @@
-const { OpenAI } = require('openai')
 const { Song, GenerationJob, SceneSegment } = require('../models')
-const { DEFAULT_DEEPSEEK_MODEL } = require('./deepseekClient')
+const { requestOpenAiJson } = require('./openaiJsonService')
 
 /**
  * Normalizes text for canonical chorus matching and cache key alignment.
@@ -233,20 +232,9 @@ async function generateScenePlan(jobId, songId) {
     console.log(`[aiScenePlanner] Pre-grouped ${rawSegments.length} raw segments into ${preGroupedBlocks.length} hook-aware scene blocks.`)
 
     let llmScenes = []
-    const usingDeepSeek = Boolean(process.env.DEEPSEEK_API_KEY)
-    const apiKey = process.env.DEEPSEEK_API_KEY || process.env.OPENAI_API_KEY
 
-    if (apiKey && preGroupedBlocks.length > 0) {
+    if (process.env.OPENAI_API_KEY && preGroupedBlocks.length > 0) {
       try {
-        const baseURL = usingDeepSeek
-          ? (process.env.DEEPSEEK_BASE_URL || 'https://api.deepseek.com')
-          : undefined
-        const model = usingDeepSeek
-          ? (process.env.DEEPSEEK_MODEL || DEFAULT_DEEPSEEK_MODEL)
-          : 'gpt-4o-mini'
-
-        const openai = new OpenAI({ apiKey, ...(baseURL ? { baseURL } : {}) })
-
         const systemPrompt = `You are an expert cinematic music video director.
 You are provided with ${preGroupedBlocks.length} PRE-PARTITIONED scene blocks.
 CRITICAL MANDATE: You MUST preserve the exact number (${preGroupedBlocks.length}) of scene blocks provided.
@@ -291,27 +279,16 @@ ${song.rawLyrics || song.lyrics || 'No lyrics provided.'}
 Pre-Partitioned Scene Blocks (DO NOT MODIFY COUNT OR BOUNDARIES):
 ${blocksStr}`
 
-        const response = await openai.chat.completions.create({
-          model,
-          response_format: { type: 'json_object' },
+        const parsedData = await requestOpenAiJson({
+          purpose: 'scene plan generation',
+          system: systemPrompt,
+          user: userMessage,
           temperature: 0.2,
-          max_tokens: 8192,
-          messages: [
-            { role: 'system', content: systemPrompt },
-            { role: 'user', content: userMessage },
-          ],
-          ...(usingDeepSeek ? { thinking: { type: 'disabled' } } : {}),
+          maxTokens: 8192,
         })
 
-        const responseText = (response.choices[0]?.message?.content || '').trim()
-        let cleanedText = responseText.replace(/```json|```/g, '').trim()
-        cleanedText = cleanedText.replace(/[\r\n\t]+/g, ' ')
-
-        if (cleanedText) {
-          const parsedData = JSON.parse(cleanedText)
-          if (parsedData.scenes && Array.isArray(parsedData.scenes) && parsedData.scenes.length > 0) {
-            llmScenes = parsedData.scenes
-          }
+        if (parsedData?.scenes && Array.isArray(parsedData.scenes) && parsedData.scenes.length > 0) {
+          llmScenes = parsedData.scenes
         }
       } catch (llmError) {
         console.warn(`[aiScenePlanner] LLM prompt generation failed. Falling back to preGroupedBlocks:`, llmError.message)

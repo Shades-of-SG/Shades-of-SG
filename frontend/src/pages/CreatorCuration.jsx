@@ -482,7 +482,7 @@ export default function CreatorCuration() {
               className="studio-field cc-textarea"
               id="cc-ai-summary"
               onChange={(e) => setAiSummary(e.target.value)}
-              placeholder="DeepSeek generated educational mini-article..."
+              placeholder="AI generated educational mini-article..."
               rows={8}
               value={aiSummary}
             />

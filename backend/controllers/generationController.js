@@ -10,7 +10,7 @@ const cloudinary = require('../config/cloudinary')
 const aiStorageService = require('../services/aiStorageService')
 const { extractAudioFromYouTube, downloadMediaFromUrl } = require('../services/audioExtractionService')
 const { transcribeMediaBuffer, syncSongTranscriptionSegments, generateFallbackSegmentsFromLyrics } = require('../services/transcriptionService')
-const { DEFAULT_DEEPSEEK_MODEL } = require('../services/deepseekClient')
+const { requestOpenAiJson } = require('../services/openaiJsonService')
 const {
   isPlaceholderLyric,
   normalizeBlocks,
@@ -743,24 +743,13 @@ const regenerateFrame = async (req, res, next) => {
 // ==========================================
 
 const generatePromptForScene = async (song, lyrics) => {
-  const apiKey = process.env.DEEPSEEK_API_KEY || process.env.OPENAI_API_KEY
-  if (!apiKey) {
+  if (!process.env.OPENAI_API_KEY) {
     const theme = song.theme || 'Singaporean Heritage'
     const lyricSnippet = lyrics?.trim() ? ` depicting: "${lyrics.trim()}"` : ''
     return `Cinematic music video scene${lyricSnippet}. Theme: ${theme}, vibrant cultural atmosphere, dramatic lighting, shot on 35mm lens, 8k resolution.`
   }
 
   try {
-    const usingDeepSeek = Boolean(process.env.DEEPSEEK_API_KEY)
-    const baseURL = usingDeepSeek
-      ? (process.env.DEEPSEEK_BASE_URL || 'https://api.deepseek.com')
-      : undefined
-    const model = usingDeepSeek
-      ? (process.env.DEEPSEEK_MODEL || DEFAULT_DEEPSEEK_MODEL)
-      : 'gpt-4o-mini'
-
-    const openai = new OpenAI({ apiKey, ...(baseURL ? { baseURL } : {}) })
-
     const systemPrompt = `You are an expert cinematic music video director.
 Given the song's metadata and lyrics, generate a single detailed visual prompt suitable for image generation.
 Return ONLY a JSON object: { "visualPrompt": "..." }`
@@ -771,24 +760,15 @@ Theme: ${song.theme || 'Singaporean Heritage'}
 Lyrics to visualize:
 ${(lyrics || '').trim() || 'Instrumental segment'}`
 
-    const response = await openai.chat.completions.create({
-      model,
-      response_format: { type: 'json_object' },
+    const parsed = await requestOpenAiJson({
+      purpose: 'scene prompt generation',
+      system: systemPrompt,
+      user: userMessage,
       temperature: 0.7,
-      max_tokens: 1024,
-      messages: [
-        { role: 'system', content: systemPrompt },
-        { role: 'user', content: userMessage },
-      ],
-      ...(usingDeepSeek ? { thinking: { type: 'disabled' } } : {}),
+      maxTokens: 1024,
     })
 
-    const responseText = (response.choices[0]?.message?.content || '').trim()
-    let cleanedText = responseText.replace(/```json|```/g, '').trim()
-    cleanedText = cleanedText.replace(/[\r\n\t]+/g, ' ')
-
-    const parsed = JSON.parse(cleanedText)
-    const prompt = parsed.visualPrompt || parsed.visual_prompt || cleanedText
+    const prompt = parsed?.visualPrompt || parsed?.visual_prompt || ''
     if (prompt && typeof prompt === 'string' && prompt.trim()) {
       return prompt.trim()
     }
@@ -975,19 +955,8 @@ const regenerateSingleScenePrompt = async (req, res, next) => {
       throw error
     }
 
-    const usingDeepSeek = Boolean(process.env.DEEPSEEK_API_KEY)
-    const apiKey = process.env.DEEPSEEK_API_KEY || process.env.OPENAI_API_KEY
-    const baseURL = usingDeepSeek
-      ? (process.env.DEEPSEEK_BASE_URL || 'https://api.deepseek.com')
-      : undefined
-    const model = usingDeepSeek
-      ? (process.env.DEEPSEEK_MODEL || DEFAULT_DEEPSEEK_MODEL)
-      : 'gpt-4o-mini'
-
-    const openai = new OpenAI({ apiKey, ...(baseURL ? { baseURL } : {}) })
-
     const systemPrompt = `You are an expert cinematic music video director.
-Given the song's metadata and a specific set of lyrics, generate a single detailed visual prompt suitable for DALL-E image generation.
+Given the song's metadata and a specific set of lyrics, generate a single detailed visual prompt suitable for image generation.
 The prompt should vividly describe the subject, lighting, atmosphere, camera angle, and how it ties into the song's theme.
 Return ONLY a JSON object: { "visualPrompt": "..." }`
 
@@ -997,27 +966,17 @@ Theme: ${song.theme || 'Singaporean Heritage'}
 Lyrics to visualize:
 ${lyrics.trim()}`
 
-    const response = await openai.chat.completions.create({
-      model,
-      response_format: { type: 'json_object' },
+    const parsed = await requestOpenAiJson({
+      purpose: 'scene prompt regeneration',
+      system: systemPrompt,
+      user: userMessage,
       temperature: 0.7,
-      max_tokens: 1024,
-      messages: [
-        { role: 'system', content: systemPrompt },
-        { role: 'user', content: userMessage },
-      ],
-      ...(usingDeepSeek ? { thinking: { type: 'disabled' } } : {}),
+      maxTokens: 1024,
     })
-
-    const responseText = (response.choices[0]?.message?.content || '').trim()
-    let cleanedText = responseText.replace(/```json|```/g, '').trim()
-    cleanedText = cleanedText.replace(/[\r\n\t]+/g, ' ')
-
-    const parsed = JSON.parse(cleanedText)
 
     return res.json({
       success: true,
-      visualPrompt: parsed.visualPrompt || parsed.visual_prompt || cleanedText,
+      visualPrompt: parsed?.visualPrompt || parsed?.visual_prompt || '',
     })
   } catch (error) {
     console.error('[regenerateSingleScenePrompt Error]:', error)
@@ -1221,7 +1180,7 @@ const editFrameAdvanced = async (req, res, next) => {
 
 /**
  * POST /api/generation/job/:jobId/assistant-command
- * Read-only: parses a natural language edit command via DeepSeek and returns
+ * Read-only: parses a natural language edit command via OpenAI (gpt-6-luna) and returns
  * a structured JSON patch for the frontend to preview and optionally apply.
  * Does NOT modify any database records.
  *
@@ -1327,44 +1286,28 @@ ${JSON.stringify(sceneContext, null, 2)}
 
 User Question / Command: "${command.trim()}"`
 
-    // 4. Call DeepSeek (or GPT-4o-mini fallback) — same pattern as regenerateSingleScenePrompt
-    const usingDeepSeek = Boolean(process.env.DEEPSEEK_API_KEY)
-    const apiKey = process.env.DEEPSEEK_API_KEY || process.env.OPENAI_API_KEY
-    const baseURL = usingDeepSeek
-      ? (process.env.DEEPSEEK_BASE_URL || 'https://api.deepseek.com')
-      : undefined
-    const model = usingDeepSeek
-      ? (process.env.DEEPSEEK_MODEL || DEFAULT_DEEPSEEK_MODEL)
-      : 'gpt-4o-mini'
-
-    const openaiClient = new OpenAI({ apiKey, ...(baseURL ? { baseURL } : {}) })
-
-    console.log(`[Copilot] Sending command to ${model}: "${command.trim().substring(0, 80)}..."`)
-
-    const response = await openaiClient.chat.completions.create({
-      model,
-      response_format: { type: 'json_object' },
-      temperature: 0.4,
-      max_tokens: 1024,
-      messages: [
-        { role: 'system', content: systemPrompt },
-        { role: 'user', content: userMessage },
-      ],
-      ...(usingDeepSeek ? { thinking: { type: 'disabled' } } : {}),
-    })
-
-    // 5. Parse and validate patch
-    const rawText = (response.choices[0]?.message?.content || '').trim()
-    let cleanedText = rawText.replace(/```json|```/g, '').trim()
-    cleanedText = cleanedText.replace(/[\r\n\t]+/g, ' ')
+    // 4. Call OpenAI (gpt-6-luna primary, gpt-6.1-terra fallback)
+    console.log(`[Copilot] Sending command: "${command.trim().substring(0, 80)}..."`)
 
     let patch
     try {
-      patch = JSON.parse(cleanedText)
-    } catch (parseErr) {
-      console.error('[Copilot] Failed to parse LLM JSON response:', cleanedText)
-      const err = new Error('AI returned an unparseable response. Please try rephrasing your command.', { cause: parseErr })
-      err.statusCode = 502
+      patch = await requestOpenAiJson({
+        purpose: 'video editor copilot',
+        system: systemPrompt,
+        user: userMessage,
+        temperature: 0.4,
+        maxTokens: 1024,
+      })
+    } catch (aiErr) {
+      console.error('[Copilot] AI request failed:', aiErr.message)
+      const isMalformed = aiErr.cause?.code === 'MALFORMED_LLM_JSON' || aiErr.cause?.code === 'EMPTY_LLM_RESPONSE'
+      const err = new Error(
+        isMalformed
+          ? 'AI returned an unparseable response. Please try rephrasing your command.'
+          : aiErr.message,
+        { cause: aiErr },
+      )
+      err.statusCode = aiErr.status || 502
       throw err
     }
 

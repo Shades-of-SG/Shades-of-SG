@@ -2,7 +2,7 @@ const { SceneSegment } = require('../models')
 const { DIFFICULTY_CONFIG } = require('../config/rhythm')
 const { parseAndNormalizeBeatmap } = require('./beatmapValidator')
 const { generateFallbackBeatmap } = require('./fallbackBeatmapGenerator')
-const { requestDeepSeekJson } = require('./deepseekJsonService')
+const { requestOpenAiJson } = require('./openaiJsonService')
 
 const TARGET_NOTE_INTERVAL_MS = Object.freeze({ EASY: 4000, MEDIUM: 3000, HARD: 2000 })
 
@@ -49,7 +49,7 @@ async function requestAiBeatmap(song, difficulty, repair = null) {
   const segments = await SceneSegment.findAll({ where: { songId: song.id }, order: [['startTime', 'ASC']], attributes: ['startTime', 'endTime', 'lyrics'] })
   const prompt = buildPrompt(song, difficulty, segments)
   const durationMs = Math.round(Number(song.durationSecs) * 1000)
-  return requestDeepSeekJson({
+  return requestOpenAiJson({
     purpose: `${difficulty.toLowerCase()} beatmap generation`,
     system: prompt.system,
     user: repair ? `${prompt.user}\nThe prior response failed validation: ${repair.error}. Return a corrected complete JSON object.` : prompt.user,

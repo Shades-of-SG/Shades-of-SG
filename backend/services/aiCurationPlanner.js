@@ -1,17 +1,10 @@
-const { OpenAI } = require('openai');
 const { Song, Instrument, TriviaQuestion, SongInstrument } = require('../models');
-const { DEFAULT_DEEPSEEK_MODEL } = require('./deepseekClient');
+const { requestOpenAiJson } = require('./openaiJsonService');
 
 async function generateSongCurationDetails(songId) {
-  const apiKey = process.env.DEEPSEEK_API_KEY;
-  if (!apiKey) {
-    throw new Error('DEEPSEEK_API_KEY is missing in process.env.');
+  if (!process.env.OPENAI_API_KEY) {
+    throw new Error('OPENAI_API_KEY is missing in process.env.');
   }
-
-  const openai = new OpenAI({
-    baseURL: process.env.DEEPSEEK_BASE_URL || 'https://api.deepseek.com',
-    apiKey,
-  });
 
   const song = await Song.findByPk(songId);
   if (!song) {
@@ -68,31 +61,13 @@ Theme: ${song.theme || 'Singaporean Heritage'}
 Lyrics / Raw Lyrics:
 ${song.rawLyrics || 'No lyrics provided.'}`;
 
-  const response = await openai.chat.completions.create({
-    model: process.env.DEEPSEEK_MODEL || DEFAULT_DEEPSEEK_MODEL,
-    response_format: { type: 'json_object' },
+  const parsedData = await requestOpenAiJson({
+    purpose: 'song curation details',
+    system: systemPrompt,
+    user: userMessage,
     temperature: 0.7,
-    max_tokens: 4096,
-    messages: [
-      { role: 'system', content: systemPrompt },
-      { role: 'user', content: userMessage },
-    ],
-    thinking: { type: 'disabled' },
+    maxTokens: 4096,
   });
-
-  const responseText = (response.choices[0]?.message?.content || '').trim();
-  let cleanedText = responseText.replace(/```json|```/g, '').trim();
-
-  if (!cleanedText) {
-    throw new Error('DeepSeek returned an empty curation response.');
-  }
-
-  let parsedData;
-  try {
-    parsedData = JSON.parse(cleanedText);
-  } catch (parseError) {
-    throw new Error(`Failed to parse AI Curation JSON response: ${parseError.message}`, { cause: parseError });
-  }
 
   const { songDescription, aiSummary, culturalSummary, trivia, matchedInstrumentIds } = parsedData;
   const finalArticle = (aiSummary || culturalSummary || '').trim();
@@ -144,13 +119,7 @@ ${song.rawLyrics || 'No lyrics provided.'}`;
 }
 
 async function generateSongArticle(songId) {
-  const apiKey = process.env.DEEPSEEK_API_KEY;
-  if (!apiKey) throw new Error('DEEPSEEK_API_KEY is missing in process.env.');
-
-  const openai = new OpenAI({
-    baseURL: process.env.DEEPSEEK_BASE_URL || 'https://api.deepseek.com',
-    apiKey,
-  });
+  if (!process.env.OPENAI_API_KEY) throw new Error('OPENAI_API_KEY is missing in process.env.');
 
   const song = await Song.findByPk(songId);
   if (!song) throw new Error(`Song with ID ${songId} not found.`);
@@ -194,29 +163,13 @@ Theme: ${song.theme || 'Singaporean Heritage'}
 Lyrics / Raw Lyrics:
 ${song.rawLyrics || 'No lyrics provided.'}`;
 
-  const response = await openai.chat.completions.create({
-    model: process.env.DEEPSEEK_MODEL || DEFAULT_DEEPSEEK_MODEL,
-    response_format: { type: 'json_object' },
+  const parsedData = await requestOpenAiJson({
+    purpose: 'song educational article',
+    system: systemPrompt,
+    user: userMessage,
     temperature: 0.7,
-    max_tokens: 2048,
-    messages: [
-      { role: 'system', content: systemPrompt },
-      { role: 'user', content: userMessage },
-    ],
-    thinking: { type: 'disabled' },
+    maxTokens: 2048,
   });
-
-  const responseText = (response.choices[0]?.message?.content || '').trim();
-  let cleanedText = responseText.replace(/```json|```/g, '').trim();
-
-  if (!cleanedText) throw new Error('DeepSeek returned an empty curation response.');
-
-  let parsedData;
-  try {
-    parsedData = JSON.parse(cleanedText);
-  } catch (parseError) {
-    throw new Error(`Failed to parse AI Article JSON response: ${parseError.message}`, { cause: parseError });
-  }
 
   const { aiSummary, matchedInstrumentIds } = parsedData;
   const finalArticle = (aiSummary || '').trim();
@@ -246,13 +199,7 @@ ${song.rawLyrics || 'No lyrics provided.'}`;
 }
 
 async function generateSongTrivia(songId) {
-  const apiKey = process.env.DEEPSEEK_API_KEY;
-  if (!apiKey) throw new Error('DEEPSEEK_API_KEY is missing in process.env.');
-
-  const openai = new OpenAI({
-    baseURL: process.env.DEEPSEEK_BASE_URL || 'https://api.deepseek.com',
-    apiKey,
-  });
+  if (!process.env.OPENAI_API_KEY) throw new Error('OPENAI_API_KEY is missing in process.env.');
 
   const song = await Song.findByPk(songId);
   if (!song) throw new Error(`Song with ID ${songId} not found.`);
@@ -289,29 +236,13 @@ Theme: ${song.theme || 'Singaporean Heritage'}
 Article:
 ${song.aiSummary || song.description || 'No article provided.'}`;
 
-  const response = await openai.chat.completions.create({
-    model: process.env.DEEPSEEK_MODEL || DEFAULT_DEEPSEEK_MODEL,
-    response_format: { type: 'json_object' },
+  const parsedData = await requestOpenAiJson({
+    purpose: 'song trivia generation',
+    system: systemPrompt,
+    user: userMessage,
     temperature: 0.7,
-    max_tokens: 2048,
-    messages: [
-      { role: 'system', content: systemPrompt },
-      { role: 'user', content: userMessage },
-    ],
-    thinking: { type: 'disabled' },
+    maxTokens: 2048,
   });
-
-  const responseText = (response.choices[0]?.message?.content || '').trim();
-  let cleanedText = responseText.replace(/```json|```/g, '').trim();
-
-  if (!cleanedText) throw new Error('DeepSeek returned an empty trivia response.');
-
-  let parsedData;
-  try {
-    parsedData = JSON.parse(cleanedText);
-  } catch (parseError) {
-    throw new Error(`Failed to parse AI Trivia JSON response: ${parseError.message}`, { cause: parseError });
-  }
 
   const { trivia } = parsedData;
 

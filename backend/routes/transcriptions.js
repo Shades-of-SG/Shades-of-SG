@@ -13,7 +13,7 @@ const {
     transcribeMedia,
     transcribeMediaBuffer,
 } = require('../services/transcriptionService');
-const { getDeepSeekConfigStatus } = require('../services/deepseekClient');
+const { getOpenAiTextConfigStatus } = require('../services/openaiTextClient');
 const { formatSongSectionsLyrics, recommendSongSections } = require('../services/songSectionService');
 
 const router = express.Router();
@@ -21,7 +21,7 @@ const router = express.Router();
 router.get('/status', (req, res) => {
     res.json({
         ...getTranscriptionConfigStatus(),
-        sectionAnalysis: getDeepSeekConfigStatus(),
+        sectionAnalysis: getOpenAiTextConfigStatus(),
         youtubeExtraction: getAudioExtractionConfigStatus(),
     });
 });

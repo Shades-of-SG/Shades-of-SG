@@ -8,31 +8,50 @@ const mockOpenAI = jest.fn((options) => ({ options }));
 jest.mock('openai', () => ({ OpenAI: mockOpenAI }));
 
 describe('provider-specific AI clients', () => {
-  const originalDeepSeekKey = process.env.DEEPSEEK_API_KEY
-  const originalDeepSeekBaseUrl = process.env.DEEPSEEK_BASE_URL
-  const originalDeepSeekModel = process.env.DEEPSEEK_MODEL
   const originalOpenAIKey = process.env.OPENAI_API_KEY
+  const originalOpenAITextModel = process.env.OPENAI_TEXT_MODEL
+  const originalOpenAITextFallbackModel = process.env.OPENAI_TEXT_FALLBACK_MODEL
 
   afterEach(() => {
     jest.resetModules()
     mockOpenAI.mockClear()
-    if (originalDeepSeekKey === undefined) delete process.env.DEEPSEEK_API_KEY; else process.env.DEEPSEEK_API_KEY = originalDeepSeekKey
-    if (originalDeepSeekBaseUrl === undefined) delete process.env.DEEPSEEK_BASE_URL; else process.env.DEEPSEEK_BASE_URL = originalDeepSeekBaseUrl
-    if (originalDeepSeekModel === undefined) delete process.env.DEEPSEEK_MODEL; else process.env.DEEPSEEK_MODEL = originalDeepSeekModel
     if (originalOpenAIKey === undefined) delete process.env.OPENAI_API_KEY; else process.env.OPENAI_API_KEY = originalOpenAIKey
+    if (originalOpenAITextModel === undefined) delete process.env.OPENAI_TEXT_MODEL; else process.env.OPENAI_TEXT_MODEL = originalOpenAITextModel
+    if (originalOpenAITextFallbackModel === undefined) delete process.env.OPENAI_TEXT_FALLBACK_MODEL; else process.env.OPENAI_TEXT_FALLBACK_MODEL = originalOpenAITextFallbackModel
   })
 
-  test('configures DeepSeek with its own key, base URL, and model', () => {
-    process.env.DEEPSEEK_API_KEY = 'deepseek-test-key'
-    process.env.DEEPSEEK_BASE_URL = 'https://deepseek.example'
-    process.env.DEEPSEEK_MODEL = 'deepseek-v4-pro'
-    const { getDeepSeekClient, getDeepSeekConfigStatus } = require('../services/deepseekClient')
+  test('configures OpenAI text client with default gpt-6-luna primary and gpt-6.1-terra fallback', () => {
+    process.env.OPENAI_API_KEY = 'openai-test-key'
+    delete process.env.OPENAI_TEXT_MODEL
+    delete process.env.OPENAI_TEXT_FALLBACK_MODEL
+    const { getOpenAiTextClient, getOpenAiTextConfigStatus } = require('../services/openaiTextClient')
 
-    getDeepSeekClient()
+    getOpenAiTextClient()
     expect(mockOpenAI).toHaveBeenCalledWith(expect.objectContaining({
-      apiKey: 'deepseek-test-key', baseURL: 'https://deepseek.example', maxRetries: 0,
+      apiKey: 'openai-test-key',
+      maxRetries: 0,
     }))
-    expect(getDeepSeekConfigStatus()).toMatchObject({ configured: true, model: 'deepseek-v4-pro' })
+    expect(mockOpenAI.mock.calls[0][0]).not.toHaveProperty('baseURL')
+    expect(getOpenAiTextConfigStatus()).toEqual({
+      configured: true,
+      model: 'gpt-6-luna',
+      fallbackModel: 'gpt-6.1-terra',
+      provider: 'openai',
+    })
+  })
+
+  test('honors OPENAI_TEXT_MODEL and OPENAI_TEXT_FALLBACK_MODEL env overrides', () => {
+    process.env.OPENAI_API_KEY = 'openai-test-key'
+    process.env.OPENAI_TEXT_MODEL = 'custom-primary'
+    process.env.OPENAI_TEXT_FALLBACK_MODEL = 'custom-fallback'
+    const { getOpenAiTextConfigStatus } = require('../services/openaiTextClient')
+
+    expect(getOpenAiTextConfigStatus()).toEqual({
+      configured: true,
+      model: 'custom-primary',
+      fallbackModel: 'custom-fallback',
+      provider: 'openai',
+    })
   })
 
   test('keeps Whisper on the OpenAI default endpoint', () => {
@@ -44,13 +63,12 @@ describe('provider-specific AI clients', () => {
     expect(mockOpenAI.mock.calls[0][0]).not.toHaveProperty('baseURL')
   })
 
-  test('reports missing provider keys separately', () => {
-    delete process.env.DEEPSEEK_API_KEY
+  test('reports missing OPENAI_API_KEY on both text and Whisper clients', () => {
     delete process.env.OPENAI_API_KEY
-    const { getDeepSeekClient } = require('../services/deepseekClient')
+    const { getOpenAiTextClient } = require('../services/openaiTextClient')
     const { getWhisperClient } = require('../services/whisperClient')
 
-    expect(() => getDeepSeekClient()).toThrow('DEEPSEEK_API_KEY')
+    expect(() => getOpenAiTextClient()).toThrow('OPENAI_API_KEY')
     expect(() => getWhisperClient()).toThrow('Whisper')
   })
 })

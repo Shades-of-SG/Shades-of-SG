@@ -173,26 +173,28 @@ jest.mock('openai', () => {
 describe('generateScenePlan LLM integration & fallback', () => {
   const { GenerationJob, Song, SceneSegment } = require('../models')
   const { OpenAI } = require('openai')
+  const { resetOpenAiTextClientForTests } = require('../services/openaiTextClient')
   const mockOpenAIInstance = new OpenAI()
 
   const originalOpenAiKey = process.env.OPENAI_API_KEY
-  const originalDeepSeekKey = process.env.DEEPSEEK_API_KEY
-  const originalDeepSeekModel = process.env.DEEPSEEK_MODEL
+  const originalOpenAiTextModel = process.env.OPENAI_TEXT_MODEL
+  const originalOpenAiTextFallbackModel = process.env.OPENAI_TEXT_FALLBACK_MODEL
 
   beforeEach(() => {
     jest.clearAllMocks()
+    resetOpenAiTextClientForTests()
     process.env.OPENAI_API_KEY = 'test-key'
-    delete process.env.DEEPSEEK_API_KEY
-    delete process.env.DEEPSEEK_MODEL
+    delete process.env.OPENAI_TEXT_MODEL
+    delete process.env.OPENAI_TEXT_FALLBACK_MODEL
   })
 
   afterEach(() => {
     if (originalOpenAiKey === undefined) delete process.env.OPENAI_API_KEY
     else process.env.OPENAI_API_KEY = originalOpenAiKey
-    if (originalDeepSeekKey === undefined) delete process.env.DEEPSEEK_API_KEY
-    else process.env.DEEPSEEK_API_KEY = originalDeepSeekKey
-    if (originalDeepSeekModel === undefined) delete process.env.DEEPSEEK_MODEL
-    else process.env.DEEPSEEK_MODEL = originalDeepSeekModel
+    if (originalOpenAiTextModel === undefined) delete process.env.OPENAI_TEXT_MODEL
+    else process.env.OPENAI_TEXT_MODEL = originalOpenAiTextModel
+    if (originalOpenAiTextFallbackModel === undefined) delete process.env.OPENAI_TEXT_FALLBACK_MODEL
+    else process.env.OPENAI_TEXT_FALLBACK_MODEL = originalOpenAiTextFallbackModel
   })
 
   it('accepts short 2-4s hook scenes and saves chorus prompt repeat annotations when LLM succeeds', async () => {
@@ -268,14 +270,11 @@ describe('generateScenePlan LLM integration & fallback', () => {
     expect(SceneSegment.bulkCreate).toHaveBeenCalled()
   })
 
-  it('uses deepseek-v4-pro with thinking disabled when DEEPSEEK_API_KEY is set and DEEPSEEK_MODEL is unset', async () => {
-    process.env.DEEPSEEK_API_KEY = 'ds-test-key'
-    delete process.env.DEEPSEEK_MODEL
-
+  it('uses gpt-6-luna with reasoning_effort none and max_completion_tokens by default', async () => {
     GenerationJob.findByPk.mockResolvedValue({ id: 'job-3', status: 'PROCESSING', save: jest.fn() })
     Song.findByPk.mockResolvedValue({
       id: 'song-3',
-      title: 'DeepSeek Default Test',
+      title: 'OpenAI Default Test',
       artist: 'Artist',
       transcriptionSegments: [
         { start: 0, end: 6.5, text: 'Singapore skyline at dusk' },
@@ -301,11 +300,54 @@ describe('generateScenePlan LLM integration & fallback', () => {
 
     expect(mockOpenAIInstance.chat.completions.create).toHaveBeenCalledWith(
       expect.objectContaining({
-        model: 'deepseek-v4-pro',
+        model: 'gpt-6-luna',
+        reasoning_effort: 'none',
+        max_completion_tokens: 8192,
         response_format: { type: 'json_object' },
-        thinking: { type: 'disabled' },
       })
     )
+    const callArgs = mockOpenAIInstance.chat.completions.create.mock.calls[0][0]
+    expect(callArgs).not.toHaveProperty('thinking')
+    expect(callArgs).not.toHaveProperty('max_tokens')
+  })
+
+  it('falls back from gpt-6-luna to gpt-6.1-terra on 429 rate-limit error', async () => {
+    const rateLimitError = new Error('Rate limit exceeded')
+    rateLimitError.status = 429
+
+    GenerationJob.findByPk.mockResolvedValue({ id: 'job-4', status: 'PROCESSING', save: jest.fn() })
+    Song.findByPk.mockResolvedValue({
+      id: 'song-4',
+      title: 'OpenAI Fallback Test',
+      artist: 'Artist',
+      transcriptionSegments: [
+        { start: 0, end: 6.5, text: 'Lanterns glowing over Chinatown' },
+      ],
+    })
+
+    mockOpenAIInstance.chat.completions.create
+      .mockRejectedValueOnce(rateLimitError)
+      .mockResolvedValueOnce({
+        choices: [{
+          message: {
+            content: JSON.stringify({
+              scenes: [{
+                startTime: 0,
+                endTime: 6.5,
+                lyrics: 'Lanterns glowing over Chinatown',
+                visualPrompt: 'Warm red lanterns glowing along historic Chinatown streets.',
+              }],
+            }),
+          },
+        }],
+      })
+
+    const result = await generateScenePlan('job-4', 'song-4')
+
+    expect(mockOpenAIInstance.chat.completions.create).toHaveBeenCalledTimes(2)
+    expect(mockOpenAIInstance.chat.completions.create.mock.calls[0][0].model).toBe('gpt-6-luna')
+    expect(mockOpenAIInstance.chat.completions.create.mock.calls[1][0].model).toBe('gpt-6.1-terra')
+    expect(result[0].visualPrompt).toBe('Warm red lanterns glowing along historic Chinatown streets.')
   })
 })
 

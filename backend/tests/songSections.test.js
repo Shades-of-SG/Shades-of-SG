@@ -70,7 +70,7 @@ test('creator can save and confirm edited song sections', async () => {
   expect(song.rawLyrics).toBe('[Verse 1]\nOpening line')
 })
 
-test('Creator Studio transcription chains Whisper output into DeepSeek recommendations', async () => {
+test('Creator Studio transcription chains Whisper output into OpenAI recommendations', async () => {
   await song.update({ sectionRecommendations: null, sectionRecommendationsConfirmedAt: null })
   const response = await request(app).post('/api/transcriptions/lyrics').set(auth()).send({
     fileName: 'song.mp3', includeSectionRecommendations: true, mediaBase64: 'dGVzdA==',

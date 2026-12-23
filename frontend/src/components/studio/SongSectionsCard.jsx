@@ -86,7 +86,7 @@ export default function SongSectionsCard({ onSaved, song, songId, token, transcr
         <div className="studio-card__title">
           <div>
             <h2 id="song-sections-title">Song Sections</h2>
-            <p>Editable DeepSeek recommendations based only on Whisper timestamps.</p>
+            <p>Editable AI recommendations based only on Whisper timestamps.</p>
           </div>
         </div>
         <button className="studio-button studio-button--secondary" disabled={!canRecommend || busy} onClick={generateRecommendations} type="button">
