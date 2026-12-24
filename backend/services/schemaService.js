@@ -202,7 +202,20 @@ async function ensureSceneSegmentSchema(sequelize) {
     }
 }
 
+async function ensureDemoScenarioSchema(sequelize) {
+    const queryInterface = sequelize.getQueryInterface();
+    const rawTables = await queryInterface.showAllTables();
+    const tableNames = rawTables.map((t) => (typeof t === 'string' ? t : t?.tableName || String(t)).toLowerCase());
+    if (!tableNames.includes('demo_scenarios')) {
+        const DemoScenario = sequelize.models.DemoScenario;
+        if (DemoScenario) {
+            await DemoScenario.sync();
+        }
+    }
+}
+
 module.exports = {
+    ensureDemoScenarioSchema,
     ensureGameScoreSchema,
     ensureGenerationJobSchema,
     ensureGuestReflectionSchema,

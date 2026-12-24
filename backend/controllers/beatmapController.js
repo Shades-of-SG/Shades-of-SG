@@ -3,6 +3,7 @@ const { RhythmBeatmap, Song, sequelize } = require('../models')
 const { DIFFICULTIES } = require('../config/rhythm')
 const beatmapGenerator = require('../services/beatmapGenerator')
 const { generateFallbackBeatmap } = require('../services/fallbackBeatmapGenerator')
+const { findScenarioByActiveSongId, cloneDemoBeatmap } = require('../services/demoScenarioService')
 
 const activeGenerations = new Set()
 
@@ -106,6 +107,11 @@ async function generateForSong(song, difficulty, mode = 'AI') {
   if (activeGenerations.has(key)) { const error = new Error(`${difficulty} beatmap generation is already in progress.`); error.status = 409; throw error }
   activeGenerations.add(key)
   try {
+    const demoScenario = await findScenarioByActiveSongId(song.id)
+    if (demoScenario) {
+      const cloned = await cloneDemoBeatmap(demoScenario, song, difficulty)
+      if (cloned) return cloned
+    }
     const proposal = await generatedProposal(song, difficulty, mode)
     const maximumVersion = await RhythmBeatmap.max('version', { where: { songId: song.id, difficulty } })
     return sequelize.transaction(async (transaction) => {

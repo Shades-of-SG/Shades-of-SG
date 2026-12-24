@@ -20,9 +20,10 @@ const creatorsRouter = require('./routes/creators');
 const usersRouter = require('./routes/users');
 const instrumentPlaygroundRouter = require('./routes/instrumentPlayground');
 const instrumentsRouter = require('./routes/instruments');
+const demoScenariosRouter = require('./routes/demoScenarios');
 const { seedAdminAccount } = require('./services/authService');
 const { seedDefaultInstruments } = require('./services/instrumentService');
-const { ensureSceneSegmentSchema } = require('./services/schemaService');
+const { ensureSceneSegmentSchema, ensureDemoScenarioSchema } = require('./services/schemaService');
 const { GenerationJob, Song } = require('./models');
 
 const app = express();
@@ -126,6 +127,7 @@ app.use('/api/creators', creatorsRouter);
 app.use('/api/users', usersRouter);
 app.use('/api/instrument-playground', instrumentPlaygroundRouter);
 app.use('/api/instruments', instrumentsRouter);
+app.use('/api/demo-scenarios', demoScenariosRouter);
 
 // Global 404 JSON Handler to prevent Express HTML fallbacks
 app.use((req, res) => {
@@ -152,8 +154,9 @@ async function startServer() {
         await connectWithRetry();
         try {
             await ensureSceneSegmentSchema(sequelize);
+            await ensureDemoScenarioSchema(sequelize);
         } catch (e) {
-            console.warn('[Startup] ensureSceneSegmentSchema skipped:', e.message);
+            console.warn('[Startup] schema sync check skipped:', e.message);
         }
         await seedAdminAccount();
         try {

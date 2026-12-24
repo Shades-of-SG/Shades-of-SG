@@ -5,6 +5,7 @@ import CreatorPageShell from '../components/CreatorPageShell'
 import SectionCard from '../components/SectionCard'
 import EmptyState from '../components/EmptyState'
 import GenerationStatusBadge from '../components/GenerationStatusBadge'
+import DemoTemplatesDrawer from '../components/DemoTemplatesDrawer'
 import { useAuth } from '../context/AuthContext'
 import { API_URL } from '../services/apiConfig'
 
@@ -45,6 +46,7 @@ export default function CreatorGenerationJobs() {
   // Delete Confirmation State
   const [deleteConfirmJob, setDeleteConfirmJob] = useState(null)
   const [isDeleting, setIsDeleting] = useState(false)
+  const [showTemplatesDrawer, setShowTemplatesDrawer] = useState(false)
 
   // Form Choices
   const [mediaSource, setMediaSource] = useState('youtube') // 'youtube' or 'upload'
@@ -237,13 +239,22 @@ export default function CreatorGenerationJobs() {
   return (
     <CreatorPageShell
       actions={
-        <button
-          className={`studio-button ${isCreating ? 'studio-button--secondary' : 'studio-button--primary'}`}
-          onClick={() => setIsCreating(!isCreating)}
-          type="button"
-        >
-          {isCreating ? 'Cancel' : 'Compile New Video'}
-        </button>
+        <div className="cgj-header-actions">
+          <button
+            className="studio-button studio-button--secondary"
+            onClick={() => setShowTemplatesDrawer(true)}
+            type="button"
+          >
+            Templates
+          </button>
+          <button
+            className={`studio-button ${isCreating ? 'studio-button--secondary' : 'studio-button--primary'}`}
+            onClick={() => setIsCreating(!isCreating)}
+            type="button"
+          >
+            {isCreating ? 'Cancel' : 'Compile New Video'}
+          </button>
+        </div>
       }
       breadcrumbs={['Generation Tasks']}
       className="cgj-page"
@@ -525,6 +536,13 @@ export default function CreatorGenerationJobs() {
           </div>
         </div>
       )}
+
+      <DemoTemplatesDrawer
+        isOpen={showTemplatesDrawer}
+        onChanged={refreshJobs}
+        onClose={() => setShowTemplatesDrawer(false)}
+        token={token}
+      />
     </CreatorPageShell>
   )
 }

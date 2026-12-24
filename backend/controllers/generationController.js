@@ -11,6 +11,16 @@ const { transcribeMediaBuffer, syncSongTranscriptionSegments, generateFallbackSe
 const { requestOpenAiJson } = require('../services/openaiJsonService')
 const { resolveVisualStyle, normalizeScenePacing } = require('../config/visualStyles')
 const {
+  findScenarioByTriggerUrl,
+  findScenarioByActiveSongId,
+  findScenarioByActiveJobId,
+  replayDelay,
+  runDemoPhase1And2,
+  runDemoPhase3To5,
+  matchAssistantPreset,
+  matchPresetImageForEdit,
+} = require('../services/demoScenarioService')
+const {
   isPlaceholderLyric,
   normalizeBlocks,
   normalizeBlockWords,
@@ -214,12 +224,25 @@ const startGeneration = async (req, res, next) => {
     const resolvedStyle = visualStyle ? resolveVisualStyle(visualStyle) : resolveVisualStyle(song.theme)
     jobGenerationOptions.set(job.id, { scenePacing: normalizedPacing, visualStyle: resolvedStyle.key })
 
+    const demoScenario = await findScenarioByActiveSongId(song.id)
+      || (song.sourceYoutubeUrl ? await findScenarioByTriggerUrl(song.sourceYoutubeUrl) : null)
+
+    if (demoScenario) {
+      await demoScenario.update({ activeSongId: song.id, activeJobId: job.id })
+    }
+
     await song.update({
       status: 'GENERATING',
       ...(visualStyle ? { theme: resolvedStyle.theme } : {}),
       ...(song.videoUrl === song.audioUrl ? { videoUrl: null, videoPublicId: null } : {})
     })
-    if (process.env.NODE_ENV !== 'test') runGenerationPipeline(job.id).catch(console.error)
+    if (process.env.NODE_ENV !== 'test') {
+      if (demoScenario) {
+        runDemoPhase1And2(job.id, demoScenario).catch(console.error)
+      } else {
+        runGenerationPipeline(job.id).catch(console.error)
+      }
+    }
 
     return res.status(202).json({
       success: true,
@@ -593,6 +616,27 @@ const exportVideo = async (req, res, next) => {
       return res.status(404).json({ success: false, message: 'Job not found' });
     }
 
+    const demoScenario = await findScenarioByActiveJobId(jobId);
+    if (demoScenario) {
+      await job.update({ status: 'PROCESSING', errorMessage: null, startedAt: new Date() });
+      await replayDelay(800);
+      const presetVideo = (Array.isArray(demoScenario.assistantPresets) ? demoScenario.assistantPresets : [])
+        .find((p) => p.preExportedVideoUrl)?.preExportedVideoUrl || null;
+      const finalVideoUrl = presetVideo || job.song?.videoUrl || demoScenario.snapshot?.song?.videoUrl || null;
+      if (finalVideoUrl) {
+        await Song.update({ videoUrl: finalVideoUrl, status: 'READY' }, { where: { id: job.songId } });
+      }
+      await job.update({ status: 'COMPLETED', completedAt: new Date() });
+      await job.reload();
+      return res.status(200).json({
+        success: true,
+        message: 'Export completed',
+        data: job,
+        videoUrl: finalVideoUrl,
+        demoPresetMatched: true,
+      });
+    }
+
     const previousStatus = job.status;
     // Set job back to in progress so the frontend sees it compiling
     await job.update({ status: 'PROCESSING', errorMessage: null, startedAt: new Date() });
@@ -668,6 +712,10 @@ const deleteJob = async (req, res, next) => {
     // Save songId before destroying the job
     const songIdToDelete = job.songId
     jobGenerationOptions.delete(id)
+    const linkedScenario = await findScenarioByActiveJobId(id)
+    if (linkedScenario) {
+      await linkedScenario.update({ activeSongId: null, activeJobId: null })
+    }
     await job.destroy()
     
     // Finally, delete the orphaned song record
@@ -912,7 +960,14 @@ const confirmScenes = async (req, res, next) => {
     await job.update({ status: 'PROCESSING' })
 
     // Fire Phases 3-5 asynchronously
-    if (process.env.NODE_ENV !== 'test') resumeFromPhase3(job.id).catch(console.error)
+    const demoScenario = await findScenarioByActiveJobId(job.id)
+    if (process.env.NODE_ENV !== 'test') {
+      if (demoScenario) {
+        runDemoPhase3To5(job.id, demoScenario).catch(console.error)
+      } else {
+        resumeFromPhase3(job.id).catch(console.error)
+      }
+    }
 
     return res.json({
       success: true,
@@ -1051,8 +1106,19 @@ const editFrameAdvanced = async (req, res, next) => {
     // 3. Generate image if prompt changed, forced, or missing
     let newImageUrl = existingImageUrl
     if (shouldRegenerate) {
-      console.log(`[editFrameAdvanced] Visual prompt changed or forced. Generating new frame for ${id}...`)
-      newImageUrl = await generateSingleFrame(segment.visualPrompt)
+      const demoScenario = await findScenarioByActiveSongId(songId)
+      const presetMedia = demoScenario
+        ? matchPresetImageForEdit(demoScenario, { visualPrompt: segment.visualPrompt })
+        : null
+
+      if (presetMedia?.imageUrl) {
+        console.log(`[editFrameAdvanced] Demo preset frame matched for ${id}. Swapping pre-generated frame.`)
+        await replayDelay(900)
+        newImageUrl = presetMedia.imageUrl
+      } else {
+        console.log(`[editFrameAdvanced] Visual prompt changed or forced. Generating new frame for ${id}...`)
+        newImageUrl = await generateSingleFrame(segment.visualPrompt)
+      }
 
       if (segment.generatedFrames && segment.generatedFrames.length > 0) {
         await GeneratedFrame.update(
@@ -1230,6 +1296,19 @@ const handleAssistantCommand = async (req, res, next) => {
       lyrics: s.lyrics || '',
       visualPrompt: (s.visualPrompt || '').substring(0, 200), // truncate for token budget
     }))
+
+    const demoScenario = await findScenarioByActiveJobId(jobId)
+    if (demoScenario) {
+      const matched = matchAssistantPreset(demoScenario, { command, scenes: segments })
+      if (matched) {
+        await replayDelay(700)
+        return res.json({
+          success: true,
+          patch: matched.patch,
+          demoPresetMatched: true,
+        })
+      }
+    }
 
     const activeScene = activeSceneSegmentId
       ? sceneContext.find(s => s.id === activeSceneSegmentId) || null

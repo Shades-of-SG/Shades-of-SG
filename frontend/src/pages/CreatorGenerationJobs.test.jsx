@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { MemoryRouter } from 'react-router-dom'
 import { AuthProvider } from '../context/AuthContext'
@@ -19,6 +19,7 @@ describe('CreatorGenerationJobs', () => {
   })
 
   afterEach(() => {
+    cleanup()
     localStorage.clear()
     vi.restoreAllMocks()
     vi.unstubAllGlobals()
@@ -84,5 +85,67 @@ describe('CreatorGenerationJobs', () => {
     expect(cancelBtn.parentElement).toHaveClass('cgj-delete-actions')
     expect(cancelBtn).toHaveClass('studio-button', 'studio-button--secondary', 'cgj-delete-cancel')
     expect(deleteBtn).toHaveClass('studio-button', 'cgj-delete-confirm')
+  })
+
+  it('opens Templates drawer, copies trigger URL, freezes a song, and resets active demo run', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
+
+    let scenariosState = [{
+      id: 'scen-1',
+      label: 'Starlight Demo',
+      triggerUrl: 'https://youtu.be/demo-starlight',
+      isActive: true,
+      sceneCount: 8,
+      beatmapCount: 3,
+      assistantPresets: [],
+    }]
+    let capturedPayload
+    let resetCalled = false
+
+    const fetchMock = vi.fn(async (url, options = {}) => {
+      const path = String(url)
+      if (path.endsWith('/demo-scenarios') && (!options.method || options.method === 'GET')) {
+        return jsonResponse({
+          success: true,
+          scenarios: scenariosState,
+          eligibleSongs: [{
+            id: 'song-ready-1',
+            title: 'Neon Drift',
+            artist: 'Nova',
+            sourceYoutubeUrl: 'https://youtu.be/neon-drift',
+            sceneCount: 6,
+          }],
+        })
+      }
+      if (path.endsWith('/demo-scenarios/capture') && options.method === 'POST') {
+        capturedPayload = JSON.parse(options.body)
+        return jsonResponse({ success: true, scenario: { id: 'scen-2', ...capturedPayload } }, 201)
+      }
+      if (path.endsWith('/demo-scenarios/scen-1/reset') && options.method === 'POST') {
+        resetCalled = true
+        scenariosState = scenariosState.map((s) => (s.id === 'scen-1' ? { ...s, isActive: false } : s))
+        return jsonResponse({ success: true, scenario: scenariosState[0] })
+      }
+      return jsonResponse({ data: [], success: true })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    render(<MemoryRouter><AuthProvider><CreatorGenerationJobs /></AuthProvider></MemoryRouter>)
+    fireEvent.click(await screen.findByRole('button', { name: 'Templates' }))
+
+    expect(await screen.findByText('Starlight Demo')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Copy URL' }))
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith('https://youtu.be/demo-starlight'))
+
+    fireEvent.click(screen.getByRole('button', { name: 'Freeze as Template' }))
+    await waitFor(() => expect(capturedPayload).toMatchObject({
+      songId: 'song-ready-1',
+      label: 'Neon Drift',
+      triggerUrl: 'https://youtu.be/neon-drift',
+    }))
+
+    fireEvent.click(screen.getByRole('button', { name: 'Reset Run' }))
+    await waitFor(() => expect(resetCalled).toBe(true))
   })
 })

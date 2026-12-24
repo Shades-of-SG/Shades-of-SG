@@ -38,6 +38,7 @@ const ReflectionLike = require('./ReflectionLike');
 const GuestLikeSession = require('./GuestLikeSession');
 const GuestReflectionLike = require('./GuestReflectionLike');
 const SongExploration = require('./SongExploration');
+const DemoScenario = require('./DemoScenario');
 
 User.hasMany(Session, { foreignKey: 'userId', as: 'sessions' });
 Session.belongsTo(User, { foreignKey: 'userId', as: 'user' });
@@ -102,6 +103,12 @@ User.hasMany(SongExploration, { foreignKey: 'userId', as: 'songExplorations' });
 SongExploration.belongsTo(User, { foreignKey: 'userId', as: 'user' });
 Song.hasMany(SongExploration, { foreignKey: 'songId', as: 'explorations' });
 SongExploration.belongsTo(Song, { foreignKey: 'songId', as: 'song' });
+
+User.hasMany(DemoScenario, { foreignKey: 'creatorId', as: 'demoScenarios' });
+DemoScenario.belongsTo(User, { foreignKey: 'creatorId', as: 'creator' });
+DemoScenario.belongsTo(Song, { foreignKey: 'sourceSongId', as: 'sourceSong' });
+DemoScenario.belongsTo(Song, { foreignKey: 'activeSongId', as: 'activeSong' });
+DemoScenario.belongsTo(GenerationJob, { foreignKey: 'activeJobId', as: 'activeJob' });
 
 Song.hasMany(TriviaQuestion, { foreignKey: 'songId', as: 'triviaQuestions' });
 TriviaQuestion.belongsTo(Song, { foreignKey: 'songId', as: 'song' });
@@ -237,4 +244,5 @@ module.exports = {
     GuestLikeSession,
     GuestReflectionLike,
     SongExploration,
+    DemoScenario,
 };

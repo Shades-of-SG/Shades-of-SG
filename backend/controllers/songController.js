@@ -10,6 +10,7 @@ const { getSongPublishMissing } = require('../services/songPublishingService');
 const { formatSongSectionsLyrics } = require('../services/songSectionService');
 const { syncSongTranscriptionSegments } = require('../services/transcriptionService');
 const { assembleVideo } = require('../services/videoAssembler');
+const { findScenarioByTriggerUrl, resetScenarioRun } = require('../services/demoScenarioService');
 const { isPlaceholderLyric, normalizeBlocks, propagateChorusBlocks } = require('../utils/sceneBlocks');
 const { paginated, parsePagination } = require('../utils/pagination');
 
@@ -414,7 +415,34 @@ async function createSong(req, res, next) {
         let { audioUrl, audioPublicId, durationSecs } = parsed.values;
         let audioFileName = null;
         let uploadedMediaIsVideo = false;
-        if (req.file) {
+        let matchedScenario = null;
+        if (parsed.values.sourceYoutubeUrl && !req.file) {
+            matchedScenario = await findScenarioByTriggerUrl(parsed.values.sourceYoutubeUrl);
+        }
+        if (matchedScenario) {
+            await resetScenarioRun(matchedScenario);
+            const snapSong = matchedScenario.snapshot?.song || {};
+            audioUrl = snapSong.audioUrl || audioUrl;
+            audioFileName = snapSong.audioFileName || null;
+            audioPublicId = snapSong.audioPublicId || null;
+            durationSecs = snapSong.durationSecs || durationSecs;
+            const incomingTheme = String(parsed.values.theme || '').trim().toLowerCase();
+            if ((!incomingTheme || incomingTheme === 'auto' || incomingTheme === 'standard') && snapSong.theme) {
+                parsed.values.theme = snapSong.theme;
+            }
+            if (snapSong.language && !parsed.values.language) parsed.values.language = snapSong.language;
+            if (Array.isArray(snapSong.languages) && snapSong.languages.length > 0 && (!parsed.values.languages || parsed.values.languages.length === 0)) {
+                parsed.values.languages = snapSong.languages;
+            }
+            if (Array.isArray(snapSong.moodTags) && snapSong.moodTags.length > 0 && (!parsed.values.moodTags || parsed.values.moodTags.length === 0)) {
+                parsed.values.moodTags = snapSong.moodTags;
+            }
+            parsed.values.videoUrl = null;
+            parsed.values.videoPublicId = null;
+            parsed.values.coverImageUrl = null;
+            parsed.values.coverImagePublicId = null;
+            parsed.values.transcriptionSegments = null;
+        } else if (req.file) {
             const uploaded = await aiStorageService.uploadAudioStream(req.file.buffer);
             audioUrl = uploaded.audioUrl;
             audioFileName = req.file.originalname;
@@ -445,6 +473,9 @@ async function createSong(req, res, next) {
             videoPublicId: uploadedMediaIsVideo ? audioPublicId : parsed.values.videoPublicId,
             videoUrl: uploadedMediaIsVideo ? audioUrl : parsed.values.videoUrl,
         });
+        if (matchedScenario) {
+            await matchedScenario.update({ activeSongId: song.id, activeJobId: null });
+        }
         await auditSong(req, 'SONG_CREATED', song);
         return res.status(201).json({ success: true, data: song, song });
     } catch (error) { return next(error); }
