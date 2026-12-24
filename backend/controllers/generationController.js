@@ -15,6 +15,7 @@ const {
   findScenarioByTriggerUrl,
   findScenarioByActiveSongId,
   findScenarioByActiveJobId,
+  clearDemoScenarioLinksForSong,
   replayDelay,
   runDemoPhase1And2,
   runDemoPhase3To5,
@@ -728,6 +729,7 @@ const deleteJob = async (req, res, next) => {
     
     // Finally, delete the orphaned song record
     if (songIdToDelete) {
+      await clearDemoScenarioLinksForSong(songIdToDelete)
       await Song.destroy({ where: { id: songIdToDelete } })
     }
 

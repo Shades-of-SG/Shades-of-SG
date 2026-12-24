@@ -22,6 +22,7 @@ const {
 } = require('../models')
 const { createToken, hashPassword } = require('../services/authService')
 const audioExtractionService = require('../services/audioExtractionService')
+const cloudinaryService = require('../services/cloudinaryService')
 const frameGenerator = require('../services/frameGenerator')
 const videoAssembler = require('../services/videoAssembler')
 const {
@@ -32,10 +33,12 @@ const {
 
 let creator
 let creatorToken
+let secondCreator
+let secondCreatorToken
 let instrument
 
-function auth() {
-  return { Authorization: `Bearer ${creatorToken}` }
+function auth(token = creatorToken) {
+  return { Authorization: `Bearer ${token}` }
 }
 
 beforeAll(async () => {
@@ -47,6 +50,13 @@ beforeAll(async () => {
     role: 'CREATOR',
   })
   creatorToken = createToken(creator)
+  secondCreator = await User.create({
+    email: 'oh@gmail.com',
+    name: 'Open House',
+    passwordHash: hashPassword('password123'),
+    role: 'CREATOR',
+  })
+  secondCreatorToken = createToken(secondCreator)
   instrument = await Instrument.create({
     id: '00000000-0000-4000-8000-000000000099',
     name: 'Erhu',
@@ -297,5 +307,180 @@ describe('Open House demo scenario lifecycle', () => {
       .send({ title: 'Run 2', artist: 'A', lyrics: 'L', youtubeUrl: 'https://youtu.be/demo-starlight' })
     expect(await Song.findByPk(run1.body.data.id)).toBeNull()
     expect(await Song.findByPk(run2.body.data.id)).not.toBeNull()
+  })
+
+  it('protects frozen template Cloudinary assets and clears links when deleting source or active songs', async () => {
+    const deleteAssetSpy = jest.spyOn(cloudinaryService, 'deleteAsset').mockResolvedValue({ result: 'ok' })
+
+    const sourceSong = await Song.create({
+      creatorId: creator.id,
+      title: 'Protected Source Song',
+      artist: 'Shades Artist',
+      audioUrl: 'https://cdn.example/protected/audio.mp3',
+      audioPublicId: 'protected/audio',
+      videoUrl: 'https://cdn.example/protected/video.mp4',
+      videoPublicId: 'protected/video',
+      coverImageUrl: 'https://cdn.example/protected/cover.jpg',
+      coverImagePublicId: 'protected/cover',
+      durationSecs: 45,
+      status: 'READY',
+    })
+    const segment = await SceneSegment.create({
+      songId: sourceSong.id,
+      startTime: 0,
+      endTime: 5,
+      lyrics: 'Protected line',
+      visualPrompt: 'Glowing skyline',
+      blocks: [{ id: 'b0', startTime: 0, endTime: 5, text: 'Protected line' }],
+    })
+    await GeneratedFrame.create({
+      sceneSegmentId: segment.id,
+      imageUrl: 'https://cdn.example/protected/frame-0.jpg',
+      cloudinaryId: 'protected/frame-0',
+      frameOrder: 0,
+    })
+
+    const captureRes = await request(app)
+      .post('/api/demo-scenarios/capture')
+      .set(auth())
+      .send({
+        songId: sourceSong.id,
+        label: 'Protected Template',
+        triggerUrl: 'https://youtu.be/demo-protected',
+      })
+    expect(captureRes.status).toBe(201)
+    const scenarioId = captureRes.body.scenario.id
+
+    // Deleting the frozen source song must skip Cloudinary cleanup and null sourceSongId
+    const deleteSourceRes = await request(app)
+      .delete(`/api/songs/${sourceSong.id}`)
+      .set(auth())
+    expect(deleteSourceRes.status).toBe(200)
+    expect(deleteAssetSpy).not.toHaveBeenCalled()
+
+    const scenarioAfterSourceDelete = await DemoScenario.findByPk(scenarioId)
+    expect(scenarioAfterSourceDelete.sourceSongId).toBeNull()
+
+    // Triggering a live replay still works with the frozen audio URL
+    const replaySongRes = await request(app)
+      .post('/api/songs')
+      .set(auth())
+      .send({
+        title: 'Replay After Source Delete',
+        artist: 'Shades Artist',
+        lyrics: 'Instrumental / AI Transcribed',
+        youtubeUrl: 'https://youtu.be/demo-protected',
+      })
+    expect(replaySongRes.status).toBe(201)
+    const clonedSongId = replaySongRes.body.data.id
+    expect(replaySongRes.body.data.audioUrl).toBe('https://cdn.example/protected/audio.mp3')
+
+    const startRes = await request(app)
+      .post('/api/generation/start')
+      .set(auth())
+      .send({ songId: clonedSongId })
+    expect(startRes.status).toBe(202)
+    const clonedJobId = startRes.body.data.id
+
+    const activeScenario = await DemoScenario.findByPk(scenarioId)
+    await runDemoPhase1And2(clonedJobId, activeScenario)
+    await runDemoPhase3To5(clonedJobId, activeScenario)
+
+    // Deleting the active demo-run song must also skip Cloudinary cleanup and clear active links
+    const deleteActiveRes = await request(app)
+      .delete(`/api/songs/${clonedSongId}`)
+      .set(auth())
+    expect(deleteActiveRes.status).toBe(200)
+    expect(deleteAssetSpy).not.toHaveBeenCalled()
+
+    const scenarioAfterActiveDelete = await DemoScenario.findByPk(scenarioId)
+    expect(scenarioAfterActiveDelete.activeSongId).toBeNull()
+    expect(scenarioAfterActiveDelete.activeJobId).toBeNull()
+  })
+
+  it('shares templates across creator accounts for listing, replay, and resetting', async () => {
+    const sourceSong = await Song.create({
+      creatorId: creator.id,
+      title: 'Shared Showcase Song',
+      artist: 'Shades Artist',
+      audioUrl: 'https://cdn.example/shared/audio.mp3',
+      videoUrl: 'https://cdn.example/shared/video.mp4',
+      coverImageUrl: 'https://cdn.example/shared/cover.jpg',
+      durationSecs: 40,
+      status: 'READY',
+    })
+    const segment = await SceneSegment.create({
+      songId: sourceSong.id,
+      startTime: 0,
+      endTime: 5,
+      lyrics: 'Shared line',
+      visualPrompt: 'Night market lights',
+      blocks: [{ id: 'b0', startTime: 0, endTime: 5, text: 'Shared line' }],
+    })
+    await GeneratedFrame.create({
+      sceneSegmentId: segment.id,
+      imageUrl: 'https://cdn.example/shared/frame-0.jpg',
+      frameOrder: 0,
+    })
+
+    const captureRes = await request(app)
+      .post('/api/demo-scenarios/capture')
+      .set(auth(creatorToken))
+      .send({
+        songId: sourceSong.id,
+        label: 'Shared Template',
+        triggerUrl: 'https://youtu.be/demo-shared',
+      })
+    expect(captureRes.status).toBe(201)
+    const scenarioId = captureRes.body.scenario.id
+
+    // Second creator sees the template, but eligibleSongs remains scoped to their own songs
+    const listRes = await request(app)
+      .get('/api/demo-scenarios')
+      .set(auth(secondCreatorToken))
+    expect(listRes.status).toBe(200)
+    expect(listRes.body.scenarios).toHaveLength(1)
+    expect(listRes.body.scenarios[0].id).toBe(scenarioId)
+    expect(listRes.body.eligibleSongs).toHaveLength(0)
+
+    // Second creator can trigger replay and reset via /:id/reset
+    const replayRes1 = await request(app)
+      .post('/api/songs')
+      .set(auth(secondCreatorToken))
+      .send({
+        title: 'OH Live Replay 1',
+        artist: 'Shades Artist',
+        lyrics: 'Shared line',
+        youtubeUrl: 'https://youtu.be/demo-shared',
+      })
+    expect(replayRes1.status).toBe(201)
+    const clonedSongId1 = replayRes1.body.data.id
+
+    const resetOneRes = await request(app)
+      .post(`/api/demo-scenarios/${scenarioId}/reset`)
+      .set(auth(secondCreatorToken))
+    expect(resetOneRes.status).toBe(200)
+    expect(resetOneRes.body.scenario.isActive).toBe(false)
+    expect(await Song.findByPk(clonedSongId1)).toBeNull()
+
+    // Second creator can also reset all active runs
+    const replayRes2 = await request(app)
+      .post('/api/songs')
+      .set(auth(secondCreatorToken))
+      .send({
+        title: 'OH Live Replay 2',
+        artist: 'Shades Artist',
+        lyrics: 'Shared line',
+        youtubeUrl: 'https://youtu.be/demo-shared',
+      })
+    expect(replayRes2.status).toBe(201)
+    const clonedSongId2 = replayRes2.body.data.id
+
+    const resetAllRes = await request(app)
+      .post('/api/demo-scenarios/reset-all')
+      .set(auth(secondCreatorToken))
+    expect(resetAllRes.status).toBe(200)
+    expect(resetAllRes.body.resetCount).toBe(1)
+    expect(await Song.findByPk(clonedSongId2)).toBeNull()
   })
 })

@@ -10,7 +10,12 @@ const { getSongPublishMissing } = require('../services/songPublishingService');
 const { formatSongSectionsLyrics } = require('../services/songSectionService');
 const { syncSongTranscriptionSegments } = require('../services/transcriptionService');
 const { assembleVideo } = require('../services/videoAssembler');
-const { findScenarioByTriggerUrl, resetScenarioRun } = require('../services/demoScenarioService');
+const {
+    findScenarioByTriggerUrl,
+    resetScenarioRun,
+    filterDeletableAssetsForSong,
+    clearDemoScenarioLinksForSong,
+} = require('../services/demoScenarioService');
 const { isPlaceholderLyric, normalizeBlocks, propagateChorusBlocks } = require('../utils/sceneBlocks');
 const { paginated, parsePagination } = require('../utils/pagination');
 
@@ -645,9 +650,11 @@ async function deleteSong(req, res, next) {
             [song.videoPublicId, 'video'],
             ...segments.flatMap((segment) => segment.generatedFrames.map((frame) => [frame.cloudinaryId, 'image'])),
         ].filter(([publicId]) => publicId);
+        const deletableAssets = await filterDeletableAssetsForSong(song.id, assets);
+        await clearDemoScenarioLinksForSong(song.id);
         await auditSong(req, 'SONG_DELETED', song);
         await song.destroy();
-        const cleanup = await Promise.allSettled(assets.map(([publicId, type]) => cloudinaryService.deleteAsset(publicId, type)));
+        const cleanup = await Promise.allSettled(deletableAssets.map(([publicId, type]) => cloudinaryService.deleteAsset(publicId, type)));
         const cleanupFailures = cleanup.filter((result) => result.status === 'rejected').length;
         return res.json({ deleted: true, id: song.id, cleanupFailures });
     } catch (error) { return next(error); }

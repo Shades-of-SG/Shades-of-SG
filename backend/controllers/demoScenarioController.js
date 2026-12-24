@@ -13,7 +13,6 @@ async function listDemoScenarios(req, res, next) {
     const creatorId = req.authUserRecord.id
     const [scenarios, songs] = await Promise.all([
       DemoScenario.findAll({
-        where: { creatorId },
         order: [['createdAt', 'DESC']],
       }),
       Song.findAll({
@@ -75,9 +74,7 @@ async function captureScenario(req, res, next) {
 
 async function resetScenario(req, res, next) {
   try {
-    const scenario = await DemoScenario.findOne({
-      where: { id: req.params.id, creatorId: req.authUserRecord.id },
-    })
+    const scenario = await DemoScenario.findByPk(req.params.id)
     if (!scenario) {
       return res.status(404).json({ success: false, message: 'Template not found.' })
     }
@@ -91,7 +88,7 @@ async function resetScenario(req, res, next) {
 
 async function resetAllDemoScenarios(req, res, next) {
   try {
-    const { resetCount } = await resetAllScenarios(req.authUserRecord.id)
+    const { resetCount } = await resetAllScenarios()
     return res.json({ success: true, resetCount })
   } catch (error) {
     return next(error)
@@ -100,9 +97,7 @@ async function resetAllDemoScenarios(req, res, next) {
 
 async function deleteScenario(req, res, next) {
   try {
-    const scenario = await DemoScenario.findOne({
-      where: { id: req.params.id, creatorId: req.authUserRecord.id },
-    })
+    const scenario = await DemoScenario.findByPk(req.params.id)
     if (!scenario) {
       return res.status(404).json({ success: false, message: 'Template not found.' })
     }
@@ -116,9 +111,7 @@ async function deleteScenario(req, res, next) {
 
 async function createPreset(req, res, next) {
   try {
-    const scenario = await DemoScenario.findOne({
-      where: { id: req.params.id, creatorId: req.authUserRecord.id },
-    })
+    const scenario = await DemoScenario.findByPk(req.params.id)
     if (!scenario) {
       return res.status(404).json({ success: false, message: 'Template not found.' })
     }
@@ -131,9 +124,7 @@ async function createPreset(req, res, next) {
 
 async function deletePreset(req, res, next) {
   try {
-    const scenario = await DemoScenario.findOne({
-      where: { id: req.params.id, creatorId: req.authUserRecord.id },
-    })
+    const scenario = await DemoScenario.findByPk(req.params.id)
     if (!scenario) {
       return res.status(404).json({ success: false, message: 'Template not found.' })
     }

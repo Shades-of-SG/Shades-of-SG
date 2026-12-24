@@ -658,6 +658,75 @@ async function cloneDemoBeatmap(scenario, song, difficulty) {
   })
 }
 
+async function filterDeletableAssetsForSong(songId, assets) {
+  if (!Array.isArray(assets) || assets.length === 0) return []
+  const scenarios = await DemoScenario.findAll({
+    attributes: ['id', 'sourceSongId', 'activeSongId', 'snapshot', 'assistantPresets'],
+  })
+  if (scenarios.length === 0) return assets
+
+  if (songId && scenarios.some((s) => s.sourceSongId === songId || s.activeSongId === songId)) {
+    return []
+  }
+
+  const protectedPublicIds = new Set()
+  const protectedUrls = []
+
+  const addPublicId = (value) => {
+    if (typeof value === 'string' && value.trim()) {
+      protectedPublicIds.add(value.trim())
+    }
+  }
+  const addUrl = (value) => {
+    if (typeof value === 'string' && value.trim()) {
+      protectedUrls.push(value.trim())
+    }
+  }
+
+  for (const scenario of scenarios) {
+    const snapshot = scenario.snapshot || {}
+    const songSnap = snapshot.song || {}
+    addPublicId(songSnap.audioPublicId)
+    addPublicId(songSnap.videoPublicId)
+    addPublicId(songSnap.coverImagePublicId)
+    addUrl(songSnap.audioUrl)
+    addUrl(songSnap.videoUrl)
+    addUrl(songSnap.coverImageUrl)
+
+    const scenes = Array.isArray(snapshot.scenes) ? snapshot.scenes : []
+    for (const scene of scenes) {
+      const frames = Array.isArray(scene?.frames) ? scene.frames : []
+      for (const frame of frames) {
+        addUrl(frame?.imageUrl)
+      }
+    }
+
+    const presets = Array.isArray(scenario.assistantPresets) ? scenario.assistantPresets : []
+    for (const preset of presets) {
+      addUrl(preset?.preGeneratedImageUrl)
+      addUrl(preset?.preExportedVideoUrl)
+    }
+  }
+
+  return assets.filter(([publicId]) => (
+    Boolean(publicId)
+    && !protectedPublicIds.has(publicId)
+    && !protectedUrls.some((url) => url.includes(publicId))
+  ))
+}
+
+async function clearDemoScenarioLinksForSong(songId) {
+  if (!songId) return
+  await DemoScenario.update(
+    { activeSongId: null, activeJobId: null },
+    { where: { activeSongId: songId } }
+  )
+  await DemoScenario.update(
+    { sourceSongId: null },
+    { where: { sourceSongId: songId } }
+  )
+}
+
 module.exports = {
   normalizeTriggerUrl,
   findScenarioByTriggerUrl,
@@ -667,6 +736,8 @@ module.exports = {
   captureSongAsScenario,
   resetScenarioRun,
   resetAllScenarios,
+  filterDeletableAssetsForSong,
+  clearDemoScenarioLinksForSong,
   replayDelay,
   runDemoPhase1And2,
   runDemoPhase3To5,
