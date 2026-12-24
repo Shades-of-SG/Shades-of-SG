@@ -24,18 +24,17 @@ describe('CreatorGenerationJobs', () => {
     vi.unstubAllGlobals()
   })
 
-  it('stores extracted audio duration when creating the song for generation', async () => {
+  it('submits selected visual style and scene pacing when starting generation', async () => {
     let createdSongPayload
+    let startGenerationPayload
     const fetchMock = vi.fn(async (url, options = {}) => {
       const path = String(url)
-      if (path.endsWith('/songs/extract-audio')) {
-        return jsonResponse({ audioUrl: 'https://media.example/extracted.mp3', duration: 87, success: true })
-      }
       if (path.endsWith('/songs') && options.method === 'POST') {
         createdSongPayload = JSON.parse(options.body)
         return jsonResponse({ data: { id: 'generated-song' }, success: true }, 201)
       }
-      if (path.endsWith('/generation/start')) {
+      if (path.endsWith('/generation/start') && options.method === 'POST') {
+        startGenerationPayload = JSON.parse(options.body)
         return jsonResponse({ data: { id: 'job-1' }, success: true }, 202)
       }
       return jsonResponse({ data: [], success: true })
@@ -48,17 +47,42 @@ describe('CreatorGenerationJobs', () => {
     fireEvent.change(screen.getByPlaceholderText('Paste YouTube link here...'), {
       target: { value: 'https://www.youtube.com/watch?v=example' },
     })
-    fireEvent.click(screen.getByRole('button', { name: 'Extract MP3' }))
-    expect(await screen.findByRole('button', { name: /Audio Saved/ })).toBeInTheDocument()
-
-    fireEvent.change(screen.getByPlaceholderText('Song Title'), { target: { value: 'Duration Test' } })
-    fireEvent.change(screen.getByPlaceholderText(/Paste lyrics manually/), { target: { value: 'Test lyrics' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Generate AI Video Now' }))
+    fireEvent.change(screen.getByPlaceholderText('Song Title'), { target: { value: 'Starlight Test' } })
+    fireEvent.click(screen.getByRole('radio', { name: 'Anime' }))
+    fireEvent.click(screen.getByRole('radio', { name: 'Line-by-Line (1 line / frame)' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Initialize Track & Extract Lyrics' }))
 
     await waitFor(() => expect(createdSongPayload).toMatchObject({
-      audioUrl: 'https://media.example/extracted.mp3',
-      durationSecs: 87,
-      title: 'Duration Test',
+      theme: 'Anime',
+      title: 'Starlight Test',
+      youtubeUrl: 'https://www.youtube.com/watch?v=example',
     }))
+    await waitFor(() => expect(startGenerationPayload).toMatchObject({
+      songId: 'generated-song',
+      visualStyle: 'anime',
+      scenePacing: 'line_by_line',
+    }))
+  })
+
+  it('renders unified Cancel and Delete Job button classes in the delete modal', async () => {
+    const fetchMock = vi.fn(async () => jsonResponse({
+      data: [{
+        id: 'job-42',
+        status: 'COMPLETED',
+        song: { title: 'Test Song', artist: 'Test Artist' },
+      }],
+      success: true,
+    }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    render(<MemoryRouter><AuthProvider><CreatorGenerationJobs /></AuthProvider></MemoryRouter>)
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete job' }))
+
+    const cancelBtn = await screen.findByRole('button', { name: 'Cancel' })
+    const deleteBtn = screen.getByRole('button', { name: 'Delete Job' })
+
+    expect(cancelBtn.parentElement).toHaveClass('cgj-delete-actions')
+    expect(cancelBtn).toHaveClass('studio-button', 'studio-button--secondary', 'cgj-delete-cancel')
+    expect(deleteBtn).toHaveClass('studio-button', 'cgj-delete-confirm')
   })
 })

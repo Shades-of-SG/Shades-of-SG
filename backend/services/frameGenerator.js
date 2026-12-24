@@ -53,13 +53,17 @@ async function generateSingleFrame(prompt) {
     try {
       attempts++
       console.log(`[OpenAI] Attempting GPT Image 2 (Attempt ${attempts}/${maxAttempts}) with key prefix: ${process.env.OPENAI_API_KEY?.substring(0, 7)}...`)
+      const configuredCompression = Number(process.env.OPENAI_IMAGE_COMPRESSION)
+      const outputCompression = Number.isFinite(configuredCompression) && configuredCompression > 0 && configuredCompression <= 100
+        ? configuredCompression
+        : 95
       const response = await openai.images.generate({
         model: process.env.OPENAI_IMAGE_MODEL || 'gpt-image-2',
         prompt: safePrompt,
         size: '1792x1024',
-        quality: 'auto',
+        quality: process.env.OPENAI_IMAGE_QUALITY || 'high',
         output_format: 'jpeg',
-        output_compression: 85,
+        output_compression: outputCompression,
         n: 1,
       })
 
@@ -221,9 +225,11 @@ async function generateFrames(jobId, songId) {
 
       console.log(`[Frame Generator] Completed chunk ${chunkIndex + 1} of ${totalChunks} (${completedCount}/${segments.length} segments).`)
 
-      if ((i + chunk.length) % 4 === 0 && i + chunk.length < uniqueSegments.length) {
-        console.log(`[Frame Generator] Rate limit cooldown: Pausing 62s before next batch to respect OpenAI 5 IPM limit...`)
-        await delay(62000)
+      const configuredCooldown = Number(process.env.OPENAI_IMAGE_BATCH_COOLDOWN_MS)
+      const batchCooldownMs = Number.isFinite(configuredCooldown) && configuredCooldown >= 0 ? configuredCooldown : 2000
+      if (batchCooldownMs > 0 && i + chunk.length < uniqueSegments.length) {
+        console.log(`[Frame Generator] Brief cooldown: Pausing ${batchCooldownMs}ms before next batch...`)
+        await delay(batchCooldownMs)
       }
     }
 

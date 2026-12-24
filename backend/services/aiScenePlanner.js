@@ -1,5 +1,6 @@
 const { Song, GenerationJob, SceneSegment } = require('../models')
 const { requestOpenAiJson } = require('./openaiJsonService')
+const { resolveVisualStyle, getPacingConfig } = require('../config/visualStyles')
 
 /**
  * Normalizes text for canonical chorus matching and cache key alignment.
@@ -201,10 +202,15 @@ function createSceneFromGroup(group) {
   }
 }
 
-function buildDefaultVisualPrompt(song, lyrics) {
-  const theme = song.theme || 'Singaporean Heritage'
+function buildDefaultVisualPrompt(song, lyrics, style) {
+  const theme = style?.theme && style.theme !== 'Auto'
+    ? style.theme
+    : song.theme && !['auto', 'standard'].includes(song.theme.trim().toLowerCase())
+      ? song.theme.trim()
+      : 'Cinematic Music Video'
   const lyricSnippet = lyrics ? ` depicting: "${lyrics}"` : ''
-  return `Cinematic music video scene${lyricSnippet}. Theme: ${theme}, vibrant cultural atmosphere, dramatic lighting, shot on 35mm lens, 8k resolution.`
+  const styleHint = style?.promptGuidance ? ` Style direction: ${style.promptGuidance}` : ''
+  return `Cinematic music video scene${lyricSnippet}. Theme: ${theme}, dramatic lighting, cohesive color palette, clean high-contrast composition, zero embedded text.${styleHint}`
 }
 
 const sanitizeLyrics = (raw) => {
@@ -255,7 +261,7 @@ function validateScenePlanResponse(parsedData, blockCount) {
   return validated
 }
 
-async function generateScenePlan(jobId, songId) {
+async function generateScenePlan(jobId, songId, options = {}) {
   try {
     const job = await GenerationJob.findByPk(jobId)
     if (!job) {
@@ -268,40 +274,54 @@ async function generateScenePlan(jobId, songId) {
     const song = await Song.findByPk(songId)
     if (!song) throw new Error(`Song with ID ${songId} not found.`)
 
+    const style = resolveVisualStyle(options.visualStyle || song.theme)
+    const pacing = getPacingConfig(options.scenePacing)
     let rawSegments = song.transcriptionSegments || []
     const mainHookString = song.title || ''
     let finalScenes = []
+    let chosenThemeFromAi = ''
+    let activeStyle = style
 
     if (process.env.OPENAI_API_KEY && rawSegments.length > 0) {
       try {
-        const systemPrompt = `You are an expert cinematic music video director and lyric editor.
+        const styleSection = style.key === 'auto'
+          ? `ART DIRECTION & THEME (AUTO-SELECT):
+- First analyze the song title, artist, and lyrics to pick the single most fitting visual world and art style (for example: "Dreamy Anime", "Neon Sci-Fi", "Magical Fantasy", "Synthwave Glow", "Watercolor Storybook", "Emotional Indie Film", or "Singapore Heritage" ONLY when the lyrics/title genuinely evoke Singapore).
+- Output that concise 2-4 word theme name as "chosenTheme".
+- Write a 2-3 sentence "visualStyle" bible locking the exact art medium, color palette, lighting, camera/composition feel, and recurring visual motif for the entire video.`
+          : `ART DIRECTION & THEME (PRESET: ${style.label}):
+- Set "chosenTheme" to "${style.theme}".
+- Art-direction rubric for gpt-image-2: ${style.promptGuidance}
+- Write a 2-3 sentence "visualStyle" bible tailored specifically to this song while strictly honoring the "${style.label}" style (medium, color palette, lighting, camera/composition feel, recurring visual motif).`
+
+        const systemPrompt = `You are an expert music video creative director and lyric editor.
 You are provided with ${rawSegments.length} numbered caption blocks (indices 0 to ${rawSegments.length - 1}).
-Your job is to BOTH:
-1. Group consecutive caption blocks into natural, semantically coherent visual scenes using inclusive index ranges ("startBlock" to "endBlock").
-2. Write a detailed, cinematic image generation prompt ("visualPrompt") for each scene based on its grouped lyrics and the song theme.
+Your job is to:
+1. Choose or lock the song's visual theme ("chosenTheme") and cohesive art-direction style bible ("visualStyle").
+2. Group consecutive caption blocks into natural, semantically coherent visual scenes using inclusive index ranges ("startBlock" to "endBlock").
+3. Write a detailed, cohesive image generation prompt ("visualPrompt") for each scene reflecting BOTH its grouped lyrics AND the song's "visualStyle" (medium, palette, lighting, clean high-contrast framing, zero embedded text/subtitles/watermarks).
+
+${styleSection}
 
 GROUPING RULES:
 - SEMANTIC COMPLETENESS FIRST: NEVER split a sentence, clause, or coupled lyric thought across two scenes, and NEVER attach the start of a new thought (for example, "I stop") onto the end of the previous scene just to pad duration.
-- FLEXIBLE PACING: Target roughly 5-12 seconds per scene (usually 1-4 caption blocks). Isolate a punchy recurring hook or title refrain as its own ~2-4s scene when natural, and allow up to ~12-14s rather than cutting a phrase in half.
+${pacing.groupingRules}
 - EXACT COVERAGE: Every caption block from 0 to ${rawSegments.length - 1} must be covered once in order: scenes[0].startBlock === 0, scenes[k].startBlock === scenes[k - 1].endBlock + 1, and scenes[last].endBlock === ${rawSegments.length - 1}.
 
 HOOK & CHORUS PROMPT REUSE RULE:
 - Group repeated chorus/hook blocks identically whenever possible.
 - For repeated chorus scenes or repeating isolated hooks, write the detailed visual prompt for the FIRST occurrence, and for subsequent repeats output the EXACT SAME visual prompt with ' Repeat of earlier scene for chorus continuity.' appended to the end.
 
-<project_context>
-Theme: ${song.theme || 'Singaporean Heritage'}
-Focus: Singapore's rich heritage, community history, and local context.
-</project_context>
-
 <output_format>
-Return ONLY a JSON object with a "scenes" array:
+Return ONLY a JSON object:
 {
+  "chosenTheme": "<string, concise 2-4 word visual theme name>",
+  "visualStyle": "<string, 2-3 sentence song-wide art direction bible. NO NEWLINES>",
   "scenes": [
     {
       "startBlock": <integer, inclusive start block index>,
       "endBlock": <integer, inclusive end block index>,
-      "visualPrompt": "<string, detailed image generation prompt. NO NEWLINES>"
+      "visualPrompt": "<string, detailed image generation prompt incorporating visualStyle. NO NEWLINES>"
     }
   ]
 }
@@ -318,7 +338,7 @@ Return ONLY raw valid JSON. Do not wrap in markdown or code blocks.
 
         const userMessage = `Title: ${song.title}
 Artist: ${song.artist}
-Theme: ${song.theme || 'N/A'}
+Requested Style: ${style.key === 'auto' ? 'Auto (choose best fit from song)' : style.label}
 Full Track Lyrics:
 ${song.rawLyrics || song.lyrics || 'No lyrics provided.'}
 
@@ -329,29 +349,55 @@ ${blocksStr}`
           purpose: 'scene plan generation',
           system: systemPrompt,
           user: userMessage,
-          temperature: 0.2,
+          temperature: 0.25,
           maxTokens: 8192,
-          validate: (parsed) => validateScenePlanResponse(parsed, rawSegments.length),
+          validate: (parsed) => {
+            const scenes = validateScenePlanResponse(parsed, rawSegments.length)
+            return {
+              chosenTheme: typeof parsed?.chosenTheme === 'string' ? parsed.chosenTheme.trim() : '',
+              visualStyle: typeof parsed?.visualStyle === 'string' ? parsed.visualStyle.trim() : '',
+              scenes,
+            }
+          },
         })
 
-        finalScenes = validatedScenes.map((scene) => {
+        chosenThemeFromAi = validatedScenes.chosenTheme || ''
+        if (chosenThemeFromAi) {
+          activeStyle = resolveVisualStyle(chosenThemeFromAi)
+        }
+
+        finalScenes = validatedScenes.scenes.map((scene) => {
           const group = rawSegments.slice(scene.startBlock, scene.endBlock + 1)
           const fallbackLyrics = group.map((g) => (g.text || g.lyrics || '').trim()).filter(Boolean).join(' ')
           return {
             ...createSceneFromGroup(group),
-            visualPrompt: scene.visualPrompt.trim() || buildDefaultVisualPrompt(song, fallbackLyrics),
+            visualPrompt: scene.visualPrompt.trim() || buildDefaultVisualPrompt(song, fallbackLyrics, activeStyle),
           }
         })
-        console.log(`[aiScenePlanner] LLM grouped ${rawSegments.length} caption blocks into ${finalScenes.length} semantic scenes.`)
+        console.log(`[aiScenePlanner] LLM grouped ${rawSegments.length} caption blocks into ${finalScenes.length} semantic scenes (style=${chosenThemeFromAi || style.theme}, pacing=${pacing.key}).`)
       } catch (llmError) {
-        console.warn(`[aiScenePlanner] LLM scene grouping failed. Falling back to hook-aware deterministic blocks:`, llmError.message)
+        console.warn(`[aiScenePlanner] LLM scene grouping failed. Falling back to deterministic blocks:`, llmError.message)
       }
     }
 
+    const currentSongTheme = typeof song.theme === 'string' ? song.theme.trim().toLowerCase() : ''
+    if (
+      chosenThemeFromAi &&
+      (!currentSongTheme || currentSongTheme === 'auto' || currentSongTheme === 'standard') &&
+      typeof song.update === 'function'
+    ) {
+      await song.update({ theme: chosenThemeFromAi })
+    }
+
     if (finalScenes.length === 0) {
-      const fallbackBlocks = buildHookAwareSceneBlocks(rawSegments, mainHookString)
-      console.warn(`[aiScenePlanner] Using deterministic scene block fallback (${fallbackBlocks.length} scenes).`)
-      finalScenes = fallbackBlocks.length > 0 ? fallbackBlocks : buildDeterministicSceneBlocks(rawSegments)
+      if (pacing.isolateEachBlock && rawSegments.length > 0) {
+        finalScenes = rawSegments.map((seg) => createSceneFromGroup([seg]))
+        console.warn(`[aiScenePlanner] Using line-by-line deterministic fallback (${finalScenes.length} scenes).`)
+      } else {
+        const fallbackBlocks = buildHookAwareSceneBlocks(rawSegments, mainHookString)
+        console.warn(`[aiScenePlanner] Using deterministic scene block fallback (${fallbackBlocks.length} scenes).`)
+        finalScenes = fallbackBlocks.length > 0 ? fallbackBlocks : buildDeterministicSceneBlocks(rawSegments)
+      }
     }
 
     // Map to final SceneSegment model objects
@@ -384,7 +430,7 @@ ${blocksStr}`
         startTime: sceneStart,
         endTime: sceneEnd,
         lyrics: lyrics,
-        visualPrompt: scene.visualPrompt || buildDefaultVisualPrompt(song, lyrics),
+        visualPrompt: scene.visualPrompt || buildDefaultVisualPrompt(song, lyrics, activeStyle),
         blocks: blocks,
       }
     })

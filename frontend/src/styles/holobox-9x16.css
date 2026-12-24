@@ -2926,6 +2926,12 @@
   gap: 0.65rem;
 }
 
+.cgj-field-hint {
+  color: #94a3b8;
+  font-size: 0.82rem;
+  margin: 0.2rem 0 0;
+}
+
 .cgj-form-grid {
   display: grid;
   gap: 1rem;
@@ -3034,10 +3040,56 @@
   margin: 0;
 }
 
-.cgj-delete-confirm {
+.cgj-delete-actions {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  justify-content: flex-end;
+  margin-top: 0.25rem;
+}
+
+.cgj-delete-actions .cgj-delete-cancel,
+.cgj-delete-actions .cgj-delete-confirm {
+  align-items: center;
+  border-radius: 12px;
+  cursor: pointer;
+  display: inline-flex;
+  font-size: 0.92rem;
+  font-weight: 700;
+  justify-content: center;
+  line-height: 1;
+  min-height: 46px;
+  padding: 0.7rem 1.25rem;
+  transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease, transform 100ms ease;
+}
+
+.cgj-delete-actions .cgj-delete-cancel {
+  background: #1e293b;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  color: #e2e8f0;
+}
+
+.cgj-delete-actions .cgj-delete-cancel:hover:not(:disabled) {
+  background: #273549;
+  border-color: rgba(255, 255, 255, 0.28);
+  color: #f8fafc;
+}
+
+.cgj-delete-actions .cgj-delete-confirm {
   background: #dc2626;
   border: 1px solid rgba(252, 165, 165, 0.45);
   color: #ffffff;
+}
+
+.cgj-delete-actions .cgj-delete-confirm:hover:not(:disabled) {
+  background: #ef4444;
+  border-color: rgba(254, 202, 202, 0.65);
+}
+
+.cgj-delete-actions button:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
 }
 
 /* CreatorCuration (.cc-*) Cross-Viewport Styles */
@@ -5516,6 +5568,10 @@
   .cgj-job-actions > *,
   .cgj-delete-modal button {
     min-height: max(56px, 3.5rem);
+  }
+
+  .cgj-delete-actions button {
+    flex: 1 1 0;
   }
 
   .cgj-submit-btn {

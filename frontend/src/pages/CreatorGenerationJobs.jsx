@@ -12,6 +12,21 @@ const jobFilters = ['All', 'Processing', 'Completed', 'Failed']
 const activeStatuses = new Set(['QUEUED', 'PROCESSING'])
 const MAX_TITLE_LENGTH = 120
 const MAX_ARTIST_LENGTH = 120
+const VISUAL_STYLE_OPTIONS = [
+  { value: 'auto', label: 'Auto (AI Picks)', theme: 'Auto', hint: 'AI picks the best art direction and visual theme from the lyrics.' },
+  { value: 'anime', label: 'Anime', theme: 'Anime', hint: 'Crisp theatrical anime frames with luminous skies and strong silhouettes.' },
+  { value: 'neon-sci-fi', label: 'Neon Sci-Fi', theme: 'Neon Sci-Fi', hint: 'Futuristic neon reflections and atmospheric sci-fi cityscapes.' },
+  { value: 'magical-fantasy', label: 'Magical Fantasy', theme: 'Magical Fantasy', hint: 'Starlight, glowing lanterns, and painterly jewel-toned fantasy scenes.' },
+  { value: 'synthwave-glow', label: 'Synthwave Glow', theme: 'Synthwave Glow', hint: 'High-contrast prisms, aurora horizons, and bold energy for rhythm lanes.' },
+  { value: 'watercolor-storybook', label: 'Watercolor Storybook', theme: 'Watercolor Storybook', hint: 'Hand-painted gouache and watercolor texture with warm poetic lighting.' },
+  { value: 'cinematic-film', label: 'Cinematic Film', theme: 'Cinematic Film', hint: 'Anamorphic 35mm cinema stills with rich natural color grading.' },
+  { value: 'singapore-heritage', label: 'Singapore Heritage', theme: 'Singapore Heritage', hint: 'Authentic local shophouses, corridors, waterfronts, and community warmth.' },
+]
+const SCENE_PACING_OPTIONS = [
+  { value: 'standard', label: 'Standard (6–10s)', hint: 'Fewer frames, longer holds (~2–4 lyric lines per scene).' },
+  { value: 'dynamic', label: 'Dynamic (3–6s)', hint: 'Balanced music-video pacing (~1–2 lyric lines per scene).' },
+  { value: 'line_by_line', label: 'Line-by-Line (1 line / frame)', hint: 'One complete lyric line per frame for fastest cuts and stronger chorus cache hits.' },
+]
 
 export default function CreatorGenerationJobs() {
   const navigate = useNavigate()
@@ -35,6 +50,8 @@ export default function CreatorGenerationJobs() {
   const [mediaSource, setMediaSource] = useState('youtube') // 'youtube' or 'upload'
   const [youtubeLink, setYoutubeLink] = useState('')
   const [audioFile, setAudioFile] = useState(null)
+  const [visualStyle, setVisualStyle] = useState('auto')
+  const [scenePacing, setScenePacing] = useState('dynamic')
 
   // Track Details
   const [formData, setFormData] = useState({ title: '', artist: '' })
@@ -117,13 +134,14 @@ export default function CreatorGenerationJobs() {
 
     setIsStartingJob(true)
     try {
+      const selectedStyle = VISUAL_STYLE_OPTIONS.find((opt) => opt.value === visualStyle) || VISUAL_STYLE_OPTIONS[0]
       let songData
       if (mediaSource === 'upload' && audioFile) {
         const formDataObj = new FormData()
         formDataObj.append('title', formData.title)
         formDataObj.append('artist', formData.artist || 'Unknown Artist')
         formDataObj.append('lyrics', 'Instrumental / AI Transcribed')
-        formDataObj.append('theme', 'Standard')
+        formDataObj.append('theme', selectedStyle.theme)
         formDataObj.append('description', 'AI Generated')
         formDataObj.append('audioFile', audioFile)
 
@@ -146,7 +164,7 @@ export default function CreatorGenerationJobs() {
             title: formData.title,
             artist: formData.artist || 'Unknown Artist',
             lyrics: 'Instrumental / AI Transcribed',
-            theme: 'Standard',
+            theme: selectedStyle.theme,
             description: 'AI Generated',
             youtubeUrl: youtubeLink,
           }),
@@ -163,7 +181,7 @@ export default function CreatorGenerationJobs() {
       const genRes = await fetch(`${API_URL}/generation/start`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...authHeader },
-        body: JSON.stringify({ songId }),
+        body: JSON.stringify({ songId, visualStyle, scenePacing }),
       })
       const genContentType = genRes.headers.get("content-type")
       if (!genContentType || !genContentType.includes("application/json")) {
@@ -176,6 +194,8 @@ export default function CreatorGenerationJobs() {
       setFormData({ title: '', artist: '' })
       setYoutubeLink('')
       setAudioFile(null)
+      setVisualStyle('auto')
+      setScenePacing('dynamic')
 
       await refreshJobs()
 
@@ -324,7 +344,59 @@ export default function CreatorGenerationJobs() {
               </label>
             </div>
 
-            {/* 4. Generation Trigger */}
+            {/* 4. Visual Style Chips */}
+            <div className="studio-field">
+              <span>Visual Style</span>
+              <div className="cgj-source-row" role="radiogroup" aria-label="Visual Style">
+                {VISUAL_STYLE_OPTIONS.map((option) => (
+                  <label
+                    className={`studio-option-chip ${visualStyle === option.value ? 'is-selected' : ''}`}
+                    key={option.value}
+                  >
+                    <input
+                      checked={visualStyle === option.value}
+                      className="sr-only"
+                      name="visualStyle"
+                      onChange={() => setVisualStyle(option.value)}
+                      type="radio"
+                      value={option.value}
+                    />
+                    {option.label}
+                  </label>
+                ))}
+              </div>
+              <p className="cgj-field-hint">
+                {(VISUAL_STYLE_OPTIONS.find((opt) => opt.value === visualStyle) || VISUAL_STYLE_OPTIONS[0]).hint}
+              </p>
+            </div>
+
+            {/* 5. Scene Pacing Chips */}
+            <div className="studio-field">
+              <span>Scene Pacing</span>
+              <div className="cgj-source-row" role="radiogroup" aria-label="Scene Pacing">
+                {SCENE_PACING_OPTIONS.map((option) => (
+                  <label
+                    className={`studio-option-chip ${scenePacing === option.value ? 'is-selected' : ''}`}
+                    key={option.value}
+                  >
+                    <input
+                      checked={scenePacing === option.value}
+                      className="sr-only"
+                      name="scenePacing"
+                      onChange={() => setScenePacing(option.value)}
+                      type="radio"
+                      value={option.value}
+                    />
+                    {option.label}
+                  </label>
+                ))}
+              </div>
+              <p className="cgj-field-hint">
+                {(SCENE_PACING_OPTIONS.find((opt) => opt.value === scenePacing) || SCENE_PACING_OPTIONS[1]).hint}
+              </p>
+            </div>
+
+            {/* 6. Generation Trigger */}
             <button
               className="studio-button studio-button--primary cgj-submit-btn"
               disabled={isStartingJob}
@@ -432,9 +504,9 @@ export default function CreatorGenerationJobs() {
               <strong>{deleteConfirmJob.song?.title || deleteConfirmJob.Song?.title || 'this song'}</strong>?
               This will remove all generated scenes and frames. This action cannot be undone.
             </p>
-            <div className="rw-modal-actions">
+            <div className="cgj-delete-actions">
               <button
-                className="rw-modal-cancel"
+                className="studio-button studio-button--secondary cgj-delete-cancel"
                 disabled={isDeleting}
                 onClick={() => setDeleteConfirmJob(null)}
                 type="button"

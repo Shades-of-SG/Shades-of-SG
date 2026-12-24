@@ -5,12 +5,11 @@ const { generateScenePlan } = require('../services/aiScenePlanner')
 const { generateSongCurationDetails } = require('../services/aiCurationPlanner')
 const { generateFrames, generateSingleFrame, normalizeCacheKey } = require('../services/frameGenerator')
 const { assembleVideo } = require('../services/videoAssembler')
-const { OpenAI } = require('openai')
-const cloudinary = require('../config/cloudinary')
 const aiStorageService = require('../services/aiStorageService')
 const { extractAudioFromYouTube, downloadMediaFromUrl } = require('../services/audioExtractionService')
 const { transcribeMediaBuffer, syncSongTranscriptionSegments, generateFallbackSegmentsFromLyrics } = require('../services/transcriptionService')
 const { requestOpenAiJson } = require('../services/openaiJsonService')
+const { resolveVisualStyle, normalizeScenePacing } = require('../config/visualStyles')
 const {
   isPlaceholderLyric,
   normalizeBlocks,
@@ -20,6 +19,7 @@ const {
 } = require('../utils/sceneBlocks')
 
 const activePipelineJobs = new Map()
+const jobGenerationOptions = new Map()
 
 const completeGeneration = async (jobId) => {
   const job = await GenerationJob.findByPk(jobId)
@@ -131,7 +131,7 @@ const cleanupJobFiles = async (jobId) => {
 
 const startGeneration = async (req, res, next) => {
   try {
-    const { songId } = req.body
+    const { songId, scenePacing, visualStyle } = req.body
 
     if (!songId) {
       const error = new Error('Song ID is required.')
@@ -210,8 +210,13 @@ const startGeneration = async (req, res, next) => {
       throw error
     }
 
+    const normalizedPacing = normalizeScenePacing(scenePacing)
+    const resolvedStyle = visualStyle ? resolveVisualStyle(visualStyle) : resolveVisualStyle(song.theme)
+    jobGenerationOptions.set(job.id, { scenePacing: normalizedPacing, visualStyle: resolvedStyle.key })
+
     await song.update({
       status: 'GENERATING',
+      ...(visualStyle ? { theme: resolvedStyle.theme } : {}),
       ...(song.videoUrl === song.audioUrl ? { videoUrl: null, videoPublicId: null } : {})
     })
     if (process.env.NODE_ENV !== 'test') runGenerationPipeline(job.id).catch(console.error)
@@ -416,8 +421,10 @@ const runGenerationPipeline = async (jobId) => {
       console.log(`[Phase 2] Skipped. ${existingSegments.length} SceneSegments already exist.`)
     } else {
       console.log(`[Phase 2] Generating Scene Plan...`)
-      await generateScenePlan(jobId, job.songId)
+      const genOptions = jobGenerationOptions.get(jobId) || {}
+      await generateScenePlan(jobId, job.songId, genOptions)
     }
+    jobGenerationOptions.delete(jobId)
     await assertGenerationIsActive(jobId)
 
     // ─── Pipeline Pause: Await Creator Review ───
@@ -428,6 +435,7 @@ const runGenerationPipeline = async (jobId) => {
 
   } catch (error) {
     console.error(`[Generation Pipeline Error] Job ${jobId}:`, error)
+    jobGenerationOptions.delete(jobId)
     activePipelineJobs.delete(jobId)
 
     // ERROR BOUNDARY
@@ -659,6 +667,7 @@ const deleteJob = async (req, res, next) => {
     
     // Save songId before destroying the job
     const songIdToDelete = job.songId
+    jobGenerationOptions.delete(id)
     await job.destroy()
     
     // Finally, delete the orphaned song record
@@ -694,43 +703,8 @@ const regenerateFrame = async (req, res, next) => {
       prompt = `${prompt}. User instructions to modify this scene: ${userFeedback}`;
     }
 
-    const openai = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
-
-    console.log(`[Regenerate] Calling GPT Image 2 for frame ${frameId}...`);
-    const response = await openai.images.generate({
-      model: process.env.OPENAI_IMAGE_MODEL || 'gpt-image-2',
-      prompt: prompt.substring(0, 4000),
-      size: '1792x1024',
-      output_format: 'jpeg',
-      output_compression: 85,
-      n: 1,
-    });
-
-    let openAiImageUrl;
-    if (response.data?.[0]?.b64_json) {
-      openAiImageUrl = 'data:image/jpeg;base64,' + response.data[0].b64_json;
-    } else {
-      openAiImageUrl = response.data?.[0]?.url || response.data?.[0]?.image_url || response.data?.[0]?.asset_url || response.data?.[0]?.link;
-      if (!openAiImageUrl && typeof response.data?.[0] === 'string') openAiImageUrl = response.data[0];
-    }
-
-    if (!openAiImageUrl) throw new Error('Missing image URL from OpenAI');
-
-    let finalImageUrl;
-    if (openAiImageUrl.startsWith('data:image/')) {
-      const uploadResult = await new Promise((resolve, reject) => {
-         cloudinary.uploader.upload(openAiImageUrl, {
-           folder: 'shades-of-sg/frames',
-           resource_type: 'image'
-         }, (error, result) => {
-           if (error) reject(new Error(`Cloudinary Data URI Upload Error: ${error.message}`));
-           else resolve(result);
-         });
-      });
-      finalImageUrl = uploadResult.secure_url;
-    } else {
-      finalImageUrl = await aiStorageService.uploadImageFromUrl(openAiImageUrl);
-    }
+    console.log(`[Regenerate] Generating high-quality frame for ${frameId}...`);
+    const finalImageUrl = await generateSingleFrame(prompt);
 
     frame.imageUrl = finalImageUrl;
     await frame.save();
@@ -751,20 +725,24 @@ const regenerateFrame = async (req, res, next) => {
 // ==========================================
 
 const generatePromptForScene = async (song, lyrics) => {
+  const style = resolveVisualStyle(song.theme)
+  const themeLabel = style.theme && style.theme !== 'Auto' ? style.theme : 'Cinematic Music Video'
+  const fallbackPrompt = `Cinematic music video scene${lyrics?.trim() ? ` depicting: "${lyrics.trim()}"` : ''}. Theme: ${themeLabel}, dramatic lighting, cohesive color palette, clean high-contrast composition, zero embedded text.${style.promptGuidance ? ` Style direction: ${style.promptGuidance}` : ''}`
+
   if (!process.env.OPENAI_API_KEY) {
-    const theme = song.theme || 'Singaporean Heritage'
-    const lyricSnippet = lyrics?.trim() ? ` depicting: "${lyrics.trim()}"` : ''
-    return `Cinematic music video scene${lyricSnippet}. Theme: ${theme}, vibrant cultural atmosphere, dramatic lighting, shot on 35mm lens, 8k resolution.`
+    return fallbackPrompt
   }
 
   try {
-    const systemPrompt = `You are an expert cinematic music video director.
-Given the song's metadata and lyrics, generate a single detailed visual prompt suitable for image generation.
+    const systemPrompt = `You are an expert music video creative director.
+Given the song's metadata, visual theme, and lyrics, generate a single detailed visual prompt suitable for image generation.
+${style.promptGuidance ? `Style rubric: ${style.promptGuidance}` : ''}
+Ensure clean high-contrast composition with zero embedded text, subtitles, or watermarks.
 Return ONLY a JSON object: { "visualPrompt": "..." }`
 
     const userMessage = `Song Title: ${song.title}
 Artist: ${song.artist || 'Unknown'}
-Theme: ${song.theme || 'Singaporean Heritage'}
+Theme: ${themeLabel}
 Lyrics to visualize:
 ${(lyrics || '').trim() || 'Instrumental segment'}`
 
@@ -784,9 +762,7 @@ ${(lyrics || '').trim() || 'Instrumental segment'}`
     console.warn(`[confirmScenes] Auto-generating missing scene prompt fallback:`, err.message)
   }
 
-  const theme = song.theme || 'Singaporean Heritage'
-  const lyricSnippet = lyrics?.trim() ? ` depicting: "${lyrics.trim()}"` : ''
-  return `Cinematic music video scene${lyricSnippet}. Theme: ${theme}, vibrant cultural atmosphere, dramatic lighting, shot on 35mm lens, 8k resolution.`
+  return fallbackPrompt
 }
 
 const confirmScenes = async (req, res, next) => {
@@ -965,14 +941,27 @@ const regenerateSingleScenePrompt = async (req, res, next) => {
       throw error
     }
 
-    const systemPrompt = `You are an expert cinematic music video director.
-Given the song's metadata and a specific set of lyrics, generate a single detailed visual prompt suitable for image generation.
-The prompt should vividly describe the subject, lighting, atmosphere, camera angle, and how it ties into the song's theme.
+    const style = resolveVisualStyle(song.theme)
+    const themeLabel = style.theme && style.theme !== 'Auto' ? style.theme : 'Cinematic Music Video'
+    const referenceSegments = await SceneSegment.findAll({
+      where: { songId },
+      order: [['startTime', 'ASC']],
+      limit: 2,
+    })
+    const styleReferences = referenceSegments
+      .map((seg, index) => seg.visualPrompt ? `Ref ${index + 1}: "${seg.visualPrompt.trim()}"` : null)
+      .filter(Boolean)
+      .join('\n')
+
+    const systemPrompt = `You are an expert music video creative director.
+Given the song's metadata, visual style, and a specific set of lyrics, generate a single detailed visual prompt suitable for image generation.
+${style.promptGuidance ? `Style rubric: ${style.promptGuidance}` : ''}
+The prompt should vividly describe the subject, lighting, atmosphere, camera angle, and match the visual art direction of the song's existing scenes (zero embedded text, subtitles, or watermarks).
 Return ONLY a JSON object: { "visualPrompt": "..." }`
 
     const userMessage = `Song Title: ${song.title}
 Artist: ${song.artist || 'Unknown'}
-Theme: ${song.theme || 'Singaporean Heritage'}
+Theme: ${themeLabel}${styleReferences ? `\nExisting Scene Style References:\n${styleReferences}` : ''}
 Lyrics to visualize:
 ${lyrics.trim()}`
 
@@ -1247,8 +1236,11 @@ const handleAssistantCommand = async (req, res, next) => {
       : null
 
     // 3. Build prompts
-    const systemPrompt = `You are an AI Video Editor Copilot for a Singapore heritage music video platform.
+    const style = resolveVisualStyle(song.theme)
+    const themeLabel = style.theme && style.theme !== 'Auto' ? style.theme : 'Cinematic Music Video'
+    const systemPrompt = `You are Shades Assistant, an AI Video Editor Copilot for a music video creation platform.
 You help creators review, critique, answer questions about, and modify their video scene segments using natural language commands.
+Preserve the song's established visual style (${themeLabel}${style.promptGuidance ? ` — ${style.promptGuidance}` : ''}) unless the creator explicitly asks to change style.
 
 You will receive:
 - Full song context (title, artist, theme, description, lyrics)
@@ -1267,7 +1259,7 @@ Rules for Questions, Critique & Advice ("CHAT_RESPONSE"):
 Rules for Prompt Modifications ("UPDATE_PROMPT" / "PROPAGATE_CHORUS"):
 1. If the user explicitly asks to rewrite, change, or enhance a prompt (e.g. "make this frame more creative", "change Scene 1 to a night shot"):
    - Set action to "UPDATE_PROMPT" or "PROPAGATE_CHORUS".
-   - Write a BOLD, VIVID, DISTINCT, and highly creative new visual prompt in "newPrompt".
+   - Write a BOLD, VIVID, DISTINCT, and highly creative new visual prompt in "newPrompt" honoring the song's visual style (zero embedded text/watermarks).
    - Provide a 1-sentence explanation of what changed in "explanation".
 
 Rules for Lyric Corrections ("UPDATE_LYRICS"):
@@ -1285,7 +1277,8 @@ Output STRICTLY valid JSON matching this schema — no markdown, no extra keys:
     const userMessage = `Song Context:
 - Title: "${song.title}"
 - Artist: ${song.artist || 'Unknown'}
-- Theme: ${song.theme || 'Singaporean Heritage'}
+- Theme: ${themeLabel}
+- Visual Style Guidance: ${style.promptGuidance || 'Match the art direction established in existing scene prompts.'}
 - Description: ${song.description || 'N/A'}
 - Lyrics Excerpt: "${(song.rawLyrics || '').substring(0, 600) || 'N/A'}"
 
