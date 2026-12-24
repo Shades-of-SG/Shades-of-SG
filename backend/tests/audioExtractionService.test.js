@@ -7,7 +7,16 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
-const { getCookieArgs, getYouTubeMetadata, resolveYtDlpCommand, runYtDlp } = require('../services/audioExtractionService');
+const {
+    createYtDlpFailure,
+    extractAudioFromYouTube,
+    findExtractedFile,
+    getCookieArgs,
+    getYouTubeMetadata,
+    getYoutubeVideoId,
+    resolveYtDlpCommand,
+    runYtDlp,
+} = require('../services/audioExtractionService');
 const { ensureYtDlpBinary, getManagedYtDlpPath, getReleaseAssetName } = require('../scripts/ensureYtDlp');
 
 function mockProcess() {
@@ -118,6 +127,91 @@ describe('YouTube extraction configuration', () => {
             expect(fs.readFileSync(expectedPath, 'utf8')).toBe('fake-yt-dlp-binary');
         } finally {
             fs.rmSync(tempDir, { force: true, recursive: true });
+        }
+    });
+
+    test('copies an existing cookies.txt file to writable temp path with BOM and CRLF normalized', () => {
+        delete process.env.YOUTUBE_COOKIES_BASE64;
+        const renderSecretPath = '/etc/secrets/cookies.txt';
+        const expectedTempPath = path.join(os.tmpdir(), 'cookies.txt');
+
+        const existsSpy = jest.spyOn(fs, 'existsSync').mockImplementation((p) => p === renderSecretPath);
+        const readSpy = jest.spyOn(fs, 'readFileSync').mockImplementation((p, enc) => {
+            if (p === renderSecretPath && enc === 'utf8') {
+                return '\uFEFF# Netscape HTTP Cookie File\r\n.youtube.com\tTRUE\r\n';
+            }
+            return '';
+        });
+        const writeSpy = jest.spyOn(fs, 'writeFileSync').mockImplementation(() => {});
+
+        const args = getCookieArgs();
+
+        expect(existsSpy).toHaveBeenCalledWith(renderSecretPath);
+        expect(readSpy).toHaveBeenCalledWith(renderSecretPath, 'utf8');
+        expect(writeSpy).toHaveBeenCalledWith(
+            expectedTempPath,
+            '# Netscape HTTP Cookie File\n.youtube.com\tTRUE\n',
+            { encoding: 'utf8', mode: 0o600 }
+        );
+        expect(args).toEqual(['--cookies', expectedTempPath]);
+    });
+
+    test('does not misreport non-cookie ERROR lines when WARNING mentions cookies.txt', () => {
+        const errSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+        const stderr = [
+            'WARNING: [youtube] Could not update /etc/secrets/cookies.txt',
+            'ERROR: [youtube] abcdefghijk: Video unavailable in /tmp/cache',
+        ].join('\n');
+
+        const failure = createYtDlpFailure(stderr, 'fallback');
+        expect(failure.status).toBe(502);
+        expect(failure.message).toBe('YouTube audio extraction failed: ERROR: [youtube] abcdefghijk: Video unavailable in <path>');
+        expect(failure.message).not.toMatch(/session has expired/i);
+
+        const readOnly = createYtDlpFailure('OSError: [Errno 30] Read-only file system: \'/etc/secrets/cookies.txt\'', 'fallback');
+        expect(readOnly.message).toMatch(/read-only filesystem/i);
+
+        const expired = createYtDlpFailure('ERROR: [youtube] Provided cookies are no longer valid', 'fallback');
+        expect(expired.message).toBe('The configured YouTube session has expired or is invalid. Refresh the backend YouTube cookies, then retry.');
+        errSpy.mockRestore();
+    });
+
+    test('extractAudioFromYouTube accepts music/m/shorts URLs in a single pass and ignores .info.json', async () => {
+        const cases = [
+            'https://music.youtube.com/watch?v=IcrbM1l_BoI',
+            'https://m.youtube.com/watch?v=IcrbM1l_BoI',
+            'https://www.youtube.com/shorts/IcrbM1l_BoI',
+        ];
+
+        for (const youtubeUrl of cases) {
+            expect(getYoutubeVideoId(youtubeUrl)).toBe('IcrbM1l_BoI');
+            const child = mockProcess();
+            mockSpawn.mockImplementationOnce((_cmd, args) => {
+                const outputIdx = args.indexOf('-o');
+                const outputTemplate = args[outputIdx + 1];
+                const infoPath = outputTemplate.replace('.%(ext)s', '.info.json');
+                const audioPath = outputTemplate.replace('.%(ext)s', '.m4a');
+                fs.writeFileSync(infoPath, JSON.stringify({ id: 'IcrbM1l_BoI', title: 'Clarity', duration: 271.4 }));
+                fs.writeFileSync(audioPath, Buffer.from('fake-audio-bytes'));
+                process.nextTick(() => child.emit('close', 0));
+                return child;
+            });
+
+            const result = await extractAudioFromYouTube(youtubeUrl);
+            try {
+                expect(mockSpawn).toHaveBeenCalledTimes(1);
+                expect(mockSpawn.mock.calls[0][1]).toContain('--write-info-json');
+                expect(result.fileName).toMatch(/\.m4a$/);
+                expect(result.durationSecs).toBe(271);
+                expect(result.title).toBe('Clarity');
+                expect(result.videoId).toBe('IcrbM1l_BoI');
+                expect(fs.existsSync(result.filePath.replace(/\.m4a$/, '.info.json'))).toBe(false);
+                const located = await findExtractedFile(result.fileName.replace(/\.m4a$/, ''));
+                expect(located).toBe(result.filePath);
+            } finally {
+                await result.cleanup();
+                mockSpawn.mockReset();
+            }
         }
     });
 });

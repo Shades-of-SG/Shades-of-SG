@@ -6,7 +6,7 @@ const { spawn } = require('child_process');
 const { ensureYtDlpBinary, getManagedYtDlpPath } = require('../scripts/ensureYtDlp');
 
 const TEMP_DIR = path.join(__dirname, '..', 'storage', 'temp');
-const YOUTUBE_URL_PATTERN = /^https?:\/\/(www\.)?(youtube\.com|youtu\.be)\//i;
+const YOUTUBE_URL_PATTERN = /^https?:\/\/((www|m|music)\.)?(youtube\.com|youtu\.be)\//i;
 const YOUTUBE_ID_PATTERN = /^[a-zA-Z0-9_-]{11}$/;
 const MAX_YOUTUBE_AUDIO_BYTES = 24 * 1024 * 1024;
 const RENDER_COOKIE_PATH = '/etc/secrets/cookies.txt';
@@ -46,10 +46,24 @@ const MIME_TYPES_BY_EXTENSION = {
     webm: 'audio/webm',
 };
 
+function normalizeCookieText(rawText) {
+    return String(rawText || '')
+        .replace(/^\uFEFF/, '')
+        .replace(/\r\n/g, '\n')
+        .replace(/\r/g, '\n');
+}
+
+function hasConfiguredCookies() {
+    if ([RENDER_COOKIE_PATH, LOCAL_COOKIE_PATH].some((candidate) => fsSync.existsSync(candidate))) {
+        return true;
+    }
+    return Boolean(process.env.YOUTUBE_COOKIES_BASE64?.trim());
+}
+
 function getAudioExtractionConfigStatus() {
     return {
         binaryReady: Boolean(process.env.YT_DLP_PATH?.trim() || fsSync.existsSync(getManagedYtDlpPath())),
-        cookiesConfigured: getCookieArgs().length > 0,
+        cookiesConfigured: hasConfiguredCookies(),
         jsRuntime: 'node',
         maxFileSizeMb: MAX_YOUTUBE_AUDIO_BYTES / (1024 * 1024),
         tool: resolveYtDlpCommand(),
@@ -60,15 +74,20 @@ function getCookieArgs() {
     const cookiePath = [RENDER_COOKIE_PATH, LOCAL_COOKIE_PATH]
         .find((candidate) => fsSync.existsSync(candidate));
 
-    if (cookiePath) return ['--cookies', cookiePath];
+    if (cookiePath) {
+        const cookieContents = normalizeCookieText(fsSync.readFileSync(cookiePath, 'utf8'));
+        if (!cookieContents.trim()) return [];
+        fsSync.writeFileSync(TEMP_COOKIE_PATH, cookieContents, { encoding: 'utf8', mode: 0o600 });
+        return ['--cookies', TEMP_COOKIE_PATH];
+    }
 
     const encodedCookies = process.env.YOUTUBE_COOKIES_BASE64?.trim();
     if (!encodedCookies) return [];
 
-    const cookieContents = Buffer.from(encodedCookies, 'base64');
-    if (!cookieContents.length) return [];
+    const cookieContents = normalizeCookieText(Buffer.from(encodedCookies, 'base64').toString('utf8'));
+    if (!cookieContents.trim()) return [];
 
-    fsSync.writeFileSync(TEMP_COOKIE_PATH, cookieContents, { mode: 0o600 });
+    fsSync.writeFileSync(TEMP_COOKIE_PATH, cookieContents, { encoding: 'utf8', mode: 0o600 });
     return ['--cookies', TEMP_COOKIE_PATH];
 }
 
@@ -84,16 +103,31 @@ function getCommonYtDlpArgs() {
     ];
 }
 
+function sanitizeStderrLine(line) {
+    return String(line || '')
+        .replace(/(?:\/etc\/secrets\/|\/tmp\/|\/var\/[^\s'"]*|\/opt\/[^\s'"]*|[A-Za-z]:\\)[^\s'"]*/g, '<path>')
+        .slice(0, 260);
+}
+
 function createYtDlpFailure(stderr, fallbackMessage) {
     const details = String(stderr || '').trim();
+    const errorLines = details
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter((line) => /^(ERROR:|OSError:|PermissionError:|yt-dlp: error:)/i.test(line));
+    const errorText = errorLines.join(' ') || details;
     let message = fallbackMessage;
 
-    if (/sign in to confirm you.re not a bot|cookies-from-browser|cookies for the authentication/i.test(details)) {
+    if (/sign in to confirm you.re not a bot|cookies-from-browser|cookies for the authentication/i.test(errorText)) {
         message = 'YouTube blocked audio extraction from this server. Configure fresh YouTube cookies on the backend, then retry, or upload the audio file instead.';
-    } else if (/no supported javascript runtime|js-runtimes/i.test(details)) {
+    } else if (/no supported javascript runtime|js-runtimes/i.test(errorText)) {
         message = 'YouTube audio extraction is missing its JavaScript runtime. Check the backend yt-dlp deployment configuration, then retry.';
-    } else if (/cookie/i.test(details)) {
+    } else if (/read-only file system|EROFS/i.test(errorText)) {
+        message = 'YouTube audio extraction hit a read-only filesystem error while updating session files. Redeploy the backend and retry.';
+    } else if (/cookies.*(expired|invalid|no longer valid|could not load|parse)|invalid cookie|login_required|page needs to be reloaded/i.test(errorText)) {
         message = 'The configured YouTube session has expired or is invalid. Refresh the backend YouTube cookies, then retry.';
+    } else if (errorLines.length > 0) {
+        message = `YouTube audio extraction failed: ${sanitizeStderrLine(errorLines[errorLines.length - 1])}`;
     }
 
     if (details) console.error(`[yt-dlp] ${details}`);
@@ -177,23 +211,44 @@ function getYouTubeMetadata(youtubeUrl) {
 async function extractAudioFromYouTube(youtubeUrl) {
     validateYoutubeUrl(youtubeUrl);
 
-    const metadata = await getYouTubeMetadata(youtubeUrl);
-
     await fs.mkdir(TEMP_DIR, { recursive: true });
 
     const jobId = `youtube-${Date.now()}-${Math.random().toString(16).slice(2)}`;
     const outputTemplate = path.join(TEMP_DIR, `${jobId}.%(ext)s`);
+    const infoJsonPath = path.join(TEMP_DIR, `${jobId}.info.json`);
+    let metadata = {
+        durationSecs: 0,
+        title: '',
+        videoId: getYoutubeVideoId(youtubeUrl),
+    };
 
-    await runYtDlp([
-        '--no-progress',
-        '--max-filesize',
-        `${MAX_YOUTUBE_AUDIO_BYTES}`,
-        '-f',
-        'bestaudio[ext=m4a]/bestaudio[ext=webm]/bestaudio/best',
-        '-o',
-        outputTemplate,
-        youtubeUrl,
-    ]);
+    try {
+        await runYtDlp([
+            '--no-progress',
+            '--write-info-json',
+            '--max-filesize',
+            `${MAX_YOUTUBE_AUDIO_BYTES}`,
+            '-f',
+            'bestaudio[ext=m4a]/bestaudio[ext=webm]/bestaudio/best',
+            '-o',
+            outputTemplate,
+            youtubeUrl,
+        ]);
+
+        try {
+            const rawInfo = await fs.readFile(infoJsonPath, 'utf8');
+            const info = JSON.parse(rawInfo);
+            metadata = {
+                durationSecs: Math.round(Number(info.duration) || 0),
+                title: String(info.title || ''),
+                videoId: String(info.id || getYoutubeVideoId(youtubeUrl)),
+            };
+        } catch {
+            // Leave fallback metadata if info.json was not written
+        }
+    } finally {
+        await removeFileQuietly(infoJsonPath);
+    }
 
     const extractedFile = await findExtractedFile(jobId);
 
@@ -290,10 +345,14 @@ function getYoutubeVideoId(youtubeUrl) {
         const url = new URL(youtubeUrl);
 
         if (url.hostname.includes('youtu.be')) {
-            return url.pathname.split('/').filter(Boolean)[0];
+            return url.pathname.split('/').filter(Boolean)[0] || '';
         }
 
-        return url.searchParams.get('v');
+        const queryId = url.searchParams.get('v');
+        if (queryId) return queryId;
+
+        const pathMatch = url.pathname.match(/^\/(shorts|embed|live)\/([^/?#]+)/i);
+        return pathMatch ? pathMatch[2] : '';
     } catch {
         return '';
     }
@@ -350,9 +409,15 @@ function runYtDlp(args) {
     });
 }
 
+const IGNORED_EXTRACTED_EXTENSIONS = new Set(['.json', '.part', '.ytdl', '.tmp']);
+
 async function findExtractedFile(jobId) {
     const files = await fs.readdir(TEMP_DIR);
-    const fileName = files.find((name) => name.startsWith(`${jobId}.`));
+    const fileName = files.find((name) => {
+        if (!name.startsWith(`${jobId}.`)) return false;
+        const ext = path.extname(name).toLowerCase();
+        return !IGNORED_EXTRACTED_EXTENSIONS.has(ext);
+    });
 
     return fileName ? path.join(TEMP_DIR, fileName) : null;
 }
@@ -367,11 +432,14 @@ async function removeFileQuietly(filePath) {
 }
 
 module.exports = {
+    createYtDlpFailure,
     downloadMediaFromUrl,
     extractAudioFromYouTube,
+    findExtractedFile,
     getAudioExtractionConfigStatus,
     getCookieArgs,
     getYouTubeMetadata,
+    getYoutubeVideoId,
     resolveYtDlpCommand,
     runYtDlp,
 };
