@@ -88,7 +88,35 @@ function enrichPillWords(pill, sourceBlocks = []) {
   return pill
 }
 
-function SceneBlockEditor({ scenes: initialScenes, segments: initialSegments, songId, jobId, token, onConfirmed, onConfirming }) {
+function getInstrumentalBadgeLabel(lyrics) {
+  const trimmed = String(lyrics || '').trim()
+  const match = trimmed.match(/^\[(.+)\]$/)
+  return match && match[1].trim() ? match[1].trim() : 'Instrumental / Visual-Only Scene'
+}
+
+function findClosestSceneIndex(scenes, seg) {
+  const segStart = Number(seg?.start ?? seg?.startTime ?? 0)
+  const segEnd = Number(seg?.end ?? seg?.endTime ?? segStart)
+  const segMid = (segStart + segEnd) / 2
+  let bestIdx = 0
+  let bestDistance = Number.POSITIVE_INFINITY
+
+  scenes.forEach((scene, idx) => {
+    const distance = segMid < scene.startTime
+      ? scene.startTime - segMid
+      : segMid > scene.endTime
+        ? segMid - scene.endTime
+        : 0
+    if (distance < bestDistance) {
+      bestDistance = distance
+      bestIdx = idx
+    }
+  })
+
+  return bestIdx
+}
+
+function SceneBlockEditor({ scenes: initialScenes, segments: initialSegments, songId, jobId, songDurationSecs, token, onConfirmed, onConfirming }) {
   const [editingScenes, setEditingScenes] = useState(() => {
     const segments = normalizeSegmentsForEditor(initialSegments)
     const scenes = initialScenes.map((s, i) => ({
@@ -128,10 +156,15 @@ function SceneBlockEditor({ scenes: initialScenes, segments: initialSegments, so
         scene.pills.forEach(p => assigned.add(p._key))
       })
 
-      // Any unassigned segments go to the last scene
+      // Attach any unassigned segments to the scene closest in time
       const unassigned = segments.filter(seg => !assigned.has(seg._key))
       if (unassigned.length > 0) {
-        scenes[scenes.length - 1].pills = [...scenes[scenes.length - 1].pills, ...unassigned]
+        unassigned.forEach((seg) => {
+          const targetIdx = findClosestSceneIndex(scenes, seg)
+          scenes[targetIdx].pills = [...scenes[targetIdx].pills, seg].sort(
+            (a, b) => Number(a.start ?? a.startTime ?? 0) - Number(b.start ?? b.startTime ?? 0)
+          )
+        })
       }
     } else if (scenes.length > 0) {
       scenes.forEach((scene) => {
@@ -398,12 +431,17 @@ function SceneBlockEditor({ scenes: initialScenes, segments: initialSegments, so
   // ─── Regenerate Single Prompt ───
   const handleRegeneratePrompt = async (sceneIdx) => {
     const scene = editingScenes[sceneIdx]
-    const lyrics = scene.pills.map(p => p.text).join(' ') || scene.lyrics
-    if (!lyrics?.trim()) return
+    const pillLyrics = scene.pills.map(p => p.text).join(' ').trim()
+    const lyricsToSend = pillLyrics || scene.lyrics?.trim() || '[Instrumental Visual Scene]'
+    const sceneContext = {
+      startTime: Number(scene.startTime ?? 0),
+      endTime: Number(scene.endTime ?? scene.startTime ?? 0),
+      label: scene.lyrics?.trim() || (scene.pills.length === 0 ? '[Instrumental Visual Scene]' : ''),
+    }
 
     setRegeneratingIdx(sceneIdx)
     try {
-      const result = await regenerateScenePrompt(songId, lyrics, token)
+      const result = await regenerateScenePrompt(songId, lyricsToSend, token, sceneContext)
       updatePrompt(sceneIdx, result.visualPrompt)
     } catch (err) {
       console.error('Regenerate prompt failed:', err)
@@ -431,19 +469,29 @@ function SceneBlockEditor({ scenes: initialScenes, segments: initialSegments, so
   }
 
   // ─── Fill Instrumental Gap ───
-  const handleFillInstrumentalGap = (afterIdx, gapStart, gapEnd) => {
+  const handleFillInstrumentalGap = (afterIdx, gapStart, gapEnd, roleLabel = 'Instrumental Section') => {
     setEditingScenes(prev => {
-      const newScene = {
-        _key: `scene-inst-${Date.now()}`,
-        startTime: Number(gapStart.toFixed(2)),
-        endTime: Number(gapEnd.toFixed(2)),
-        lyrics: '[Instrumental Breakdown]',
-        visualPrompt: 'Cinematic wide shot of Singapore urban landscape with atmospheric lighting, camera slowly panning across architectural landmarks.',
-        blocks: [],
-        pills: [],
-      }
+      const start = Number(gapStart) || 0
+      const end = Number(gapEnd) || start
+      const gapDuration = Math.max(0, end - start)
+      const count = gapDuration >= 10 ? Math.min(8, Math.max(1, Math.round(gapDuration / 5))) : 1
+      const step = count > 0 ? gapDuration / count : gapDuration
+      const stamp = Date.now()
+      const newScenes = Array.from({ length: count }, (_, idx) => {
+        const sStart = Number((start + idx * step).toFixed(2))
+        const sEnd = idx === count - 1 ? Number(end.toFixed(2)) : Number((start + (idx + 1) * step).toFixed(2))
+        return {
+          _key: `scene-inst-${stamp}-${idx}`,
+          startTime: sStart,
+          endTime: Math.max(sStart, sEnd),
+          lyrics: `[${roleLabel}]`,
+          visualPrompt: '',
+          blocks: [],
+          pills: [],
+        }
+      })
       const updated = [...prev]
-      updated.splice(afterIdx + 1, 0, newScene)
+      updated.splice(afterIdx + 1, 0, ...newScenes)
       return updated
     })
   }
@@ -556,7 +604,21 @@ function SceneBlockEditor({ scenes: initialScenes, segments: initialSegments, so
         </button>
       </div>
 
-      {/* Add Scene at the top */}
+      {/* Add Scene / Intro Gap Banner at the top */}
+      {editingScenes.length > 0 && editingScenes[0].startTime >= 4.5 && (
+        <div className="gp-gap-banner">
+          <span className="gp-gap-banner__label">
+            <Music2 aria-hidden="true" size={16} /> Instrumental Intro Detected: {formatTime(0)} → {formatTime(editingScenes[0].startTime)} ({Number(editingScenes[0].startTime).toFixed(2)}s)
+          </span>
+          <button
+            className="gp-gap-banner__btn"
+            onClick={() => handleFillInstrumentalGap(-1, 0, editingScenes[0].startTime, 'Instrumental Intro')}
+            type="button"
+          >
+            <Plus aria-hidden="true" size={15} /> Fill Intro Gap
+          </button>
+        </div>
+      )}
       <AddSceneButton onClick={() => addSceneAfter(-1)} />
 
       {/* Scene Blocks */}
@@ -609,7 +671,7 @@ function SceneBlockEditor({ scenes: initialScenes, segments: initialSegments, so
               {scene.pills.length === 0 && (
                 <div className="gp-empty-pills">
                   <span className="gp-instrumental-badge">
-                    <Music2 aria-hidden="true" size={15} /> Instrumental / Visual-Only Scene
+                    <Music2 aria-hidden="true" size={15} /> {getInstrumentalBadgeLabel(scene.lyrics)}
                   </span>
                   <span className="gp-empty-pills__hint">
                     No lyrics assigned — move lyric blocks here if needed
@@ -668,7 +730,11 @@ function SceneBlockEditor({ scenes: initialScenes, segments: initialSegments, so
               <textarea
                 className="custom-scrollbar gp-prompt-textarea"
                 onChange={(e) => updatePrompt(sceneIdx, e.target.value)}
-                placeholder="Describe the visual scene for image generation..."
+                placeholder={
+                  scene.pills.length === 0
+                    ? "Describe this instrumental visual — or click Regenerate / leave blank to auto-generate in your song's style..."
+                    : 'Describe the visual scene for image generation...'
+                }
                 rows={3}
                 value={scene.visualPrompt}
               />
@@ -678,8 +744,16 @@ function SceneBlockEditor({ scenes: initialScenes, segments: initialSegments, so
           {/* Add Scene button & Instrumental Gap banner between scenes */}
           {(() => {
             const nextScene = editingScenes[sceneIdx + 1]
-            const hasGap = nextScene && (nextScene.startTime - scene.endTime >= 0.5)
+            const hasGap = nextScene && (nextScene.startTime - scene.endTime >= 2.0)
             const gapDuration = hasGap ? Number(nextScene.startTime - scene.endTime).toFixed(2) : 0
+            const isOutroGap =
+              !nextScene &&
+              sceneIdx === editingScenes.length - 1 &&
+              Number(songDurationSecs) > 0 &&
+              (Number(songDurationSecs) - scene.endTime >= 4.5)
+            const outroDuration = isOutroGap
+              ? Number(Number(songDurationSecs) - scene.endTime).toFixed(2)
+              : 0
 
             return (
               <>
@@ -690,10 +764,24 @@ function SceneBlockEditor({ scenes: initialScenes, segments: initialSegments, so
                     </span>
                     <button
                       className="gp-gap-banner__btn"
-                      onClick={() => handleFillInstrumentalGap(sceneIdx, scene.endTime, nextScene.startTime)}
+                      onClick={() => handleFillInstrumentalGap(sceneIdx, scene.endTime, nextScene.startTime, 'Instrumental Section')}
                       type="button"
                     >
                       <Plus aria-hidden="true" size={15} /> Fill Instrumental Gap
+                    </button>
+                  </div>
+                )}
+                {isOutroGap && (
+                  <div className="gp-gap-banner">
+                    <span className="gp-gap-banner__label">
+                      <Music2 aria-hidden="true" size={16} /> Instrumental Outro Detected: {formatTime(scene.endTime)} → {formatTime(Number(songDurationSecs))} ({outroDuration}s)
+                    </span>
+                    <button
+                      className="gp-gap-banner__btn"
+                      onClick={() => handleFillInstrumentalGap(sceneIdx, scene.endTime, Number(songDurationSecs), 'Instrumental Outro')}
+                      type="button"
+                    >
+                      <Plus aria-hidden="true" size={15} /> Fill Outro Gap
                     </button>
                   </div>
                 )}
@@ -1043,8 +1131,9 @@ export default function GenerationProgress() {
   const song = jobData?.song
   const hasAudio = Boolean(song?.audioUrl || song?.videoUrl)
   const hasTranscription = Array.isArray(song?.transcriptionSegments) && song.transcriptionSegments.length > 0
+  const isInstrumentalTrack = song?.rawLyrics === '[Instrumental]'
   const hasScenes = sceneSegments.length > 0
-  const phase1Complete = status === 'COMPLETED' || isAwaitingReview || hasScenes || (hasAudio && hasTranscription)
+  const phase1Complete = status === 'COMPLETED' || isAwaitingReview || hasScenes || (hasAudio && (hasTranscription || isInstrumentalTrack))
   const totalFrames = sceneSegments.length
   const generatedFrames = sceneSegments.filter(s => (s.generatedFrames && s.generatedFrames.length > 0) || Boolean(s.imageUrl)).length
   const framesDone = totalFrames > 0 && generatedFrames === totalFrames
@@ -1234,7 +1323,11 @@ export default function GenerationProgress() {
                   <CheckCircle aria-hidden="true" className="gp-outcome-icon is-success" size={32} />
                   <div>
                     <h3 className="gp-outcome-title">Audio &amp; Lyric Extraction Complete</h3>
-                    <p className="gp-outcome-copy is-success">Audio stream uploaded and timed lyric transcription segments successfully created.</p>
+                    <p className="gp-outcome-copy is-success">
+                      {hasTranscription
+                        ? 'Audio stream uploaded and timed lyric transcription segments successfully created.'
+                        : 'Audio uploaded and analyzed (instrumental track — no vocal captions).'}
+                    </p>
                   </div>
                 </div>
               ) : status === 'FAILED' ? (
@@ -1286,6 +1379,7 @@ export default function GenerationProgress() {
                   onConfirming={() => { /* spinner state is managed internally */ }}
                   scenes={sceneSegments}
                   segments={jobData?.song?.transcriptionSegments}
+                  songDurationSecs={song?.durationSecs}
                   songId={jobData?.songId || jobData?.song?.id}
                   token={token}
                 />

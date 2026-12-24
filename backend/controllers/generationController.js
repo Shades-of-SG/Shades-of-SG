@@ -7,6 +7,7 @@ const { generateFrames, generateSingleFrame, normalizeCacheKey } = require('../s
 const { assembleVideo } = require('../services/videoAssembler')
 const aiStorageService = require('../services/aiStorageService')
 const { extractAudioFromYouTube, downloadMediaFromUrl } = require('../services/audioExtractionService')
+const { analyzeAudioEnergy } = require('../services/audioEnergyService')
 const { transcribeMediaBuffer, syncSongTranscriptionSegments, generateFallbackSegmentsFromLyrics } = require('../services/transcriptionService')
 const { requestOpenAiJson } = require('../services/openaiJsonService')
 const { resolveVisualStyle, normalizeScenePacing } = require('../config/visualStyles')
@@ -21,6 +22,7 @@ const {
   matchPresetImageForEdit,
 } = require('../services/demoScenarioService')
 const {
+  isInstrumentalPlaceholderText,
   isPlaceholderLyric,
   normalizeBlocks,
   normalizeBlockWords,
@@ -351,11 +353,13 @@ const runGenerationPipeline = async (jobId) => {
 
     // ─── Phase 1: Audio & Lyric Extraction (skip if already done) ───
     const hasTranscription = song.transcriptionSegments && song.transcriptionSegments.length > 0
+    const isKnownInstrumental = song.rawLyrics === '[Instrumental]' && Array.isArray(song.transcriptionSegments)
     const hasAudio = Boolean(song.audioUrl)
+    let audioEnergyProfile = null
 
-    if (hasTranscription && hasAudio) {
-      console.log(`[Phase 1: Initialization] Skipped. Audio and transcriptionSegments already exist.`)
-    } else if (hasTranscription && !hasAudio) {
+    if ((hasTranscription || isKnownInstrumental) && hasAudio) {
+      console.log(`[Phase 1: Initialization] Skipped. Audio and transcription state already exist.`)
+    } else if ((hasTranscription || isKnownInstrumental) && !hasAudio) {
       // Transcription exists but audio URL is missing — re-extract audio only (skip Whisper)
       console.log(`[Phase 1: Initialization] Re-extracting audio to recover missing audioUrl...`)
       const targetUrl = song.videoUrl || song.sourceYoutubeUrl || 'https://youtu.be/hYIOC3y0tmg'
@@ -368,10 +372,18 @@ const runGenerationPipeline = async (jobId) => {
       }
 
       try {
+        audioEnergyProfile = await analyzeAudioEnergy(extractedInfo.filePath)
         const mediaBuffer = await fs.readFile(extractedInfo.filePath)
         console.log(`[Phase 1: Initialization] Uploading recovered audio to cloud storage...`)
         const uploaded = await aiStorageService.uploadAudioStream(mediaBuffer)
-        await song.update({ audioUrl: uploaded.audioUrl, audioPublicId: uploaded.audioPublicId })
+        const resolvedDuration = Number(song.durationSecs)
+          || Number(uploaded?.duration)
+          || (audioEnergyProfile?.durationSecs > 0 ? Math.round(audioEnergyProfile.durationSecs) : null)
+        await song.update({
+          audioUrl: uploaded.audioUrl,
+          audioPublicId: uploaded.audioPublicId,
+          ...(!song.durationSecs && resolvedDuration > 0 ? { durationSecs: resolvedDuration } : {}),
+        })
         console.log(`[Phase 1: Initialization] Recovered audioUrl: ${uploaded.audioUrl}`)
       } finally {
         await extractedInfo.cleanup()
@@ -390,48 +402,70 @@ const runGenerationPipeline = async (jobId) => {
       }
 
       try {
+        audioEnergyProfile = await analyzeAudioEnergy(extractedInfo.filePath)
         const mediaBuffer = await fs.readFile(extractedInfo.filePath)
 
         // Upload audio to cloud storage FIRST so audioUrl is always persisted
         console.log(`[Phase 1: Initialization] Uploading audio to cloud storage...`)
         const uploaded = await aiStorageService.uploadAudioStream(mediaBuffer)
+        const resolvedDuration = Number(song.durationSecs)
+          || Number(uploaded?.duration)
+          || (audioEnergyProfile?.durationSecs > 0 ? Math.round(audioEnergyProfile.durationSecs) : null)
         await song.update({
           audioUrl: uploaded.audioUrl,
           audioPublicId: uploaded.audioPublicId,
-          ...(!song.durationSecs && uploaded.duration > 0 ? { durationSecs: uploaded.duration } : {}),
+          ...(!song.durationSecs && resolvedDuration > 0 ? { durationSecs: resolvedDuration } : {}),
         })
         console.log(`[Phase 1: Initialization] Saved audioUrl: ${uploaded.audioUrl}`)
 
         console.log(`[Phase 1: Initialization] Transcribing audio via Whisper API...`)
         let transcriptionSegments = []
         let extractedLyrics = ''
+        let treatedAsInstrumental = false
+        const existingLyrics = (song.rawLyrics || song.lyrics || '').trim()
+        const hasRealLyrics = Boolean(existingLyrics && !isInstrumentalPlaceholderText(existingLyrics))
 
         try {
           const transcription = await transcribeMediaBuffer({
             fileName: extractedInfo.fileName,
-            maxDurationSecs: Number(song.durationSecs) || Number(uploaded?.duration) || null,
+            maxDurationSecs: Number(song.durationSecs) || Number(uploaded?.duration) || (audioEnergyProfile?.durationSecs > 0 ? audioEnergyProfile.durationSecs : null),
             mediaBuffer,
             mimeType: extractedInfo.mimeType
           })
           transcriptionSegments = transcription.segments || []
-          extractedLyrics = (transcriptionSegments).map(s => s.text || s.lyrics).filter(Boolean).join('\n')
-          console.log(`[Phase 1: Initialization] Saved ${transcriptionSegments.length} segments via Whisper API.`)
+          extractedLyrics = transcriptionSegments.map(s => s.text || s.lyrics).filter(Boolean).join('\n')
+          if (transcriptionSegments.length === 0 && !hasRealLyrics) {
+            treatedAsInstrumental = true
+          } else {
+            console.log(`[Phase 1: Initialization] Saved ${transcriptionSegments.length} segments via Whisper API.`)
+          }
         } catch (whisperErr) {
           console.warn(`[Phase 1 Warning] Whisper transcription warning: ${whisperErr.message}.`)
-          const existingLyrics = (song.rawLyrics || song.lyrics || '').trim()
-          if (existingLyrics) {
+          const isNoVocalsError = whisperErr.status === 422 || /no usable vocals/i.test(String(whisperErr.message || ''))
+          if (hasRealLyrics) {
             console.log(`[Phase 1 Fallback] Generating timed transcription segments from existing song lyrics...`)
-            transcriptionSegments = generateFallbackSegmentsFromLyrics(existingLyrics, song.durationSecs || 30)
+            transcriptionSegments = generateFallbackSegmentsFromLyrics(existingLyrics, resolvedDuration || 30)
             extractedLyrics = existingLyrics
+          } else if (isNoVocalsError) {
+            treatedAsInstrumental = true
           } else {
             throw whisperErr
           }
         }
 
-        await song.update({
-          transcriptionSegments,
-          ...(extractedLyrics ? { lyrics: extractedLyrics, rawLyrics: song.rawLyrics || extractedLyrics } : {})
-        })
+        if (treatedAsInstrumental) {
+          console.log(`[Phase 1: Initialization] No usable vocals detected — treating song ${song.id} as instrumental.`)
+          await song.update({
+            transcriptionSegments: [],
+            rawLyrics: '[Instrumental]',
+            lyrics: '[Instrumental]',
+          })
+        } else {
+          await song.update({
+            transcriptionSegments,
+            ...(extractedLyrics ? { lyrics: extractedLyrics, rawLyrics: song.rawLyrics || extractedLyrics } : {})
+          })
+        }
       } finally {
         await extractedInfo.cleanup()
       }
@@ -445,7 +479,10 @@ const runGenerationPipeline = async (jobId) => {
     } else {
       console.log(`[Phase 2] Generating Scene Plan...`)
       const genOptions = jobGenerationOptions.get(jobId) || {}
-      await generateScenePlan(jobId, job.songId, genOptions)
+      await generateScenePlan(jobId, job.songId, {
+        ...genOptions,
+        ...(audioEnergyProfile ? { audioEnergyProfile } : {}),
+      })
     }
     jobGenerationOptions.delete(jobId)
     await assertGenerationIsActive(jobId)
@@ -951,6 +988,9 @@ const confirmScenes = async (req, res, next) => {
     if (compiledLyrics) {
       song.rawLyrics = compiledLyrics
       await song.save()
+    } else if (isInstrumentalPlaceholderText(song.rawLyrics) && song.rawLyrics !== '[Instrumental]') {
+      song.rawLyrics = '[Instrumental]'
+      await song.save()
     }
 
     // CLEAR MEMORY LOCK: Delete the job lock before calling background pipeline
@@ -981,10 +1021,10 @@ const confirmScenes = async (req, res, next) => {
 
 const regenerateSingleScenePrompt = async (req, res, next) => {
   try {
-    const { songId, lyrics } = req.body
+    const { songId, lyrics, sceneContext } = req.body
 
-    if (!songId || !lyrics?.trim()) {
-      const error = new Error('songId and lyrics are required.')
+    if (!songId) {
+      const error = new Error('songId is required.')
       error.statusCode = 400
       throw error
     }
@@ -1008,17 +1048,38 @@ const regenerateSingleScenePrompt = async (req, res, next) => {
       .filter(Boolean)
       .join('\n')
 
-    const systemPrompt = `You are an expert music video creative director.
+    const rawLyrics = typeof lyrics === 'string' ? lyrics.trim() : ''
+    const isInstrumental = isInstrumentalPlaceholderText(rawLyrics)
+    const contextLabel = typeof sceneContext?.label === 'string' && sceneContext.label.trim()
+      ? sceneContext.label.trim()
+      : (rawLyrics || '[Instrumental Visual Scene]')
+    const timeStart = Number(sceneContext?.startTime)
+    const timeEnd = Number(sceneContext?.endTime)
+    const hasTiming = Number.isFinite(timeStart) && Number.isFinite(timeEnd) && timeEnd > timeStart
+    const timingLine = hasTiming ? `\nTime Window: ${timeStart.toFixed(2)}s - ${timeEnd.toFixed(2)}s` : ''
+
+    const systemPrompt = isInstrumental
+      ? `You are an expert music video creative director.
+Given the song's metadata, visual style, and an instrumental section cue (no sung lyrics), generate a single detailed visual prompt suitable for image generation.
+${style.promptGuidance ? `Style rubric: ${style.promptGuidance}` : ''}
+Reflect the section's musical role and energy level vividly (subject, lighting, atmosphere, motion, camera angle), matching the visual art direction of the song's existing scenes (zero embedded text, subtitles, or watermarks).
+Return ONLY a JSON object: { "visualPrompt": "..." }`
+      : `You are an expert music video creative director.
 Given the song's metadata, visual style, and a specific set of lyrics, generate a single detailed visual prompt suitable for image generation.
 ${style.promptGuidance ? `Style rubric: ${style.promptGuidance}` : ''}
 The prompt should vividly describe the subject, lighting, atmosphere, camera angle, and match the visual art direction of the song's existing scenes (zero embedded text, subtitles, or watermarks).
 Return ONLY a JSON object: { "visualPrompt": "..." }`
 
-    const userMessage = `Song Title: ${song.title}
+    const userMessage = isInstrumental
+      ? `Song Title: ${song.title}
+Artist: ${song.artist || 'Unknown'}
+Theme: ${themeLabel}${styleReferences ? `\nExisting Scene Style References:\n${styleReferences}` : ''}
+Instrumental Cue: ${contextLabel}${timingLine}`
+      : `Song Title: ${song.title}
 Artist: ${song.artist || 'Unknown'}
 Theme: ${themeLabel}${styleReferences ? `\nExisting Scene Style References:\n${styleReferences}` : ''}
 Lyrics to visualize:
-${lyrics.trim()}`
+${rawLyrics}`
 
     const parsed = await requestOpenAiJson({
       purpose: 'scene prompt regeneration',

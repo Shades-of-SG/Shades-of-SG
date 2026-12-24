@@ -24,6 +24,11 @@ function isPlaceholderLyric(text) {
   return /^\s*\[[^\]]+\]\s*$/.test(trimmed)
 }
 
+function isInstrumentalPlaceholderText(text) {
+  if (isPlaceholderLyric(text)) return true
+  return /^instrumental\s*\/\s*ai\s+transcribed$/i.test(String(text || '').trim())
+}
+
 function roundTime(value, fallback = 0) {
   const num = Number(value)
   if (!Number.isFinite(num)) return fallback
@@ -261,6 +266,7 @@ module.exports = {
   buildSrtFromSegments,
   deriveBlocksFromLyrics,
   formatSrtTime,
+  isInstrumentalPlaceholderText,
   isPlaceholderLyric,
   normalizeBlock,
   normalizeBlocks,

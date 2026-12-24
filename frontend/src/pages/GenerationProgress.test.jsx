@@ -349,4 +349,95 @@ describe('GenerationProgress SceneBlockEditor', () => {
       words: [...leftWords, ...rightWords],
     })
   })
+
+  it('displays descriptive instrumental badges, enables Regenerate with sceneContext, and fills intro/outro gaps without hardcoded Singapore text', async () => {
+    let regenPayload = null
+
+    const mockJob = {
+      id: 'job-inst',
+      songId: 'song-inst',
+      status: 'AWAITING_REVIEW',
+      song: {
+        id: 'song-inst',
+        title: 'Clarity',
+        artist: 'Zedd',
+        durationSecs: 40,
+        transcriptionSegments: [
+          { id: 'v1', start: 8, end: 14, text: 'If our love is tragedy' },
+        ],
+        sceneSegments: [
+          {
+            id: 'scene-v1',
+            startTime: 8,
+            endTime: 14,
+            lyrics: 'If our love is tragedy',
+            visualPrompt: 'Glowing skyline prism rain.',
+            blocks: [{ id: 'v1', startTime: 8, endTime: 14, text: 'If our love is tragedy' }],
+          },
+          {
+            id: 'scene-drop',
+            startTime: 14,
+            endTime: 18,
+            lyrics: '[Instrumental Drop — High Energy]',
+            visualPrompt: 'Explosive cyan shockwave.',
+            blocks: [],
+          },
+        ],
+      },
+    }
+
+    vi.stubGlobal('fetch', vi.fn(async (url, options = {}) => {
+      const target = String(url)
+      if (target.includes('/generation/job-inst/status')) {
+        return jsonResponse({ success: true, data: mockJob })
+      }
+      if (target.includes('/generation/scene/regenerate-prompt') && options.method === 'POST') {
+        regenPayload = JSON.parse(options.body)
+        return jsonResponse({ success: true, visualPrompt: 'Fresh synthwave laser drop.' })
+      }
+      return jsonResponse({ success: true, data: mockJob })
+    }))
+    vi.stubGlobal('alert', vi.fn())
+
+    render(
+      <MemoryRouter initialEntries={['/creator/generation/job-inst']}>
+        <AuthProvider>
+          <Routes>
+            <Route element={<GenerationProgress />} path="/creator/generation/:id" />
+          </Routes>
+        </AuthProvider>
+      </MemoryRouter>
+    )
+
+    expect(await screen.findByText('Instrumental Drop — High Energy')).toBeInTheDocument()
+    expect(screen.getByText(/Instrumental Intro Detected:/i)).toBeInTheDocument()
+    expect(screen.getByText(/Instrumental Outro Detected:/i)).toBeInTheDocument()
+
+    // Regenerate works directly on instrumental scene with sceneContext
+    const regenButtons = screen.getAllByRole('button', { name: /Regenerate/i })
+    fireEvent.click(regenButtons[1])
+
+    await waitFor(() => expect(regenPayload).not.toBeNull())
+    expect(regenPayload).toEqual({
+      songId: 'song-inst',
+      lyrics: '[Instrumental Drop — High Energy]',
+      sceneContext: {
+        startTime: 14,
+        endTime: 18,
+        label: '[Instrumental Drop — High Energy]',
+      },
+    })
+    expect(await screen.findByDisplayValue('Fresh synthwave laser drop.')).toBeInTheDocument()
+
+    // Fill intro gap creates blank style-agnostic prompt (no hardcoded Singapore text)
+    fireEvent.click(screen.getByRole('button', { name: /Fill Intro Gap/i }))
+    expect(screen.queryByText(/Singapore urban landscape/i)).not.toBeInTheDocument()
+    expect(screen.getByText('Instrumental Intro')).toBeInTheDocument()
+    expect(screen.getAllByPlaceholderText(/Describe this instrumental visual/i).length).toBeGreaterThanOrEqual(1)
+
+    // Fill outro gap (22s = 18 -> 40) subdivides into paced scenes without hardcoded Singapore text
+    fireEvent.click(screen.getByRole('button', { name: /Fill Outro Gap/i }))
+    expect(screen.getAllByText('Instrumental Outro').length).toBeGreaterThanOrEqual(3)
+    expect(screen.queryByText(/Singapore urban landscape/i)).not.toBeInTheDocument()
+  })
 })

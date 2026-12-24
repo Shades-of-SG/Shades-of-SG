@@ -1,23 +1,29 @@
 const { Song, Instrument, TriviaQuestion, SongInstrument } = require('../models');
 const { requestOpenAiJson } = require('./openaiJsonService');
 const { isHeritageTheme, resolveVisualStyle } = require('../config/visualStyles');
+const { isInstrumentalPlaceholderText } = require('../utils/sceneBlocks');
 
 const SINGAPORE_CONTENT_REGEX = /\b(singapore|singapura|kampong|merlion|hdb|hawker|kopitiam|national day|ndp|majulah)\b/i;
 
 function buildCurationContext(song) {
   const style = resolveVisualStyle(song.theme);
   const themeLabel = style.theme && style.theme !== 'Auto' ? style.theme : 'Music & Storytelling';
-  const combinedText = `${song.title || ''} ${song.rawLyrics || ''} ${song.lyrics || ''}`;
+  const isInstrumental = isInstrumentalPlaceholderText(song.rawLyrics || song.lyrics);
+  const combinedText = `${song.title || ''} ${isInstrumental ? '' : (song.rawLyrics || song.lyrics || '')}`;
   const isHeritage = isHeritageTheme(song.theme) || SINGAPORE_CONTENT_REGEX.test(combinedText);
+  const instrumentalClause = isInstrumental
+    ? ' This track is instrumental with no sung lyrics — focus strictly on musical arrangement, mood, rhythm, instrumentation, and soundscape, and do NOT fabricate lyrics.'
+    : '';
 
   if (isHeritage) {
     return {
       isHeritage: true,
+      isInstrumental,
       themeLabel,
       persona: 'cultural heritage, Singapore history, and music education expert',
       audience: 'Music learners, students, and Singapore culture enthusiasts.',
       articleRequirement:
-        "It must cover the song's historical era, cultural significance, Singapore heritage context (e.g. independence era, National Day history, community traditions), and musical story",
+        `It must cover the song's historical era, cultural significance, Singapore heritage context (e.g. independence era, National Day history, community traditions), and musical story.${instrumentalClause}`,
       summaryRequirement: "a concise 2-sentence summary of the song's heritage background",
       triviaBasis: 'historical or cultural facts mentioned in your aiSummary mini-article',
       instrumentRule:
@@ -29,11 +35,12 @@ function buildCurationContext(song) {
 
   return {
     isHeritage: false,
+    isInstrumental,
     themeLabel,
     persona: 'music journalist, lyric analyst, and creative storytelling expert',
     audience: 'Music fans, rhythm game players, and curious listeners.',
     articleRequirement:
-      "It must explore the song's genre, mood, lyrical imagery, artistic meaning, emotional journey, and soundscape. Do NOT fabricate Singapore historical or National Day claims when the song is not about Singapore history",
+      `It must explore the song's genre, mood, ${isInstrumental ? 'sonic imagery, ' : 'lyrical imagery, '}artistic meaning, emotional journey, and soundscape. Do NOT fabricate Singapore historical or National Day claims when the song is not about Singapore history.${instrumentalClause}`,
     summaryRequirement: "a concise 2-sentence summary of the song's musical mood and thematic story",
     triviaBasis: 'musical, thematic, or lyrical facts mentioned in your aiSummary mini-article',
     instrumentRule:
@@ -103,7 +110,7 @@ RULES:
 Artist: ${song.artist || 'Unknown'}
 Theme: ${context.themeLabel}
 Lyrics / Raw Lyrics:
-${song.rawLyrics || 'No lyrics provided.'}`;
+${context.isInstrumental ? 'Instrumental track with no sung lyrics — focus on arrangement, mood, rhythm, and soundscape.' : (song.rawLyrics || 'No lyrics provided.')}`;
 
   const parsedData = await requestOpenAiJson({
     purpose: 'song curation details',
@@ -207,7 +214,7 @@ RULES:
 Artist: ${song.artist || 'Unknown'}
 Theme: ${context.themeLabel}
 Lyrics / Raw Lyrics:
-${song.rawLyrics || 'No lyrics provided.'}`;
+${context.isInstrumental ? 'Instrumental track with no sung lyrics — focus on arrangement, mood, rhythm, and soundscape.' : (song.rawLyrics || 'No lyrics provided.')}`;
 
   const parsedData = await requestOpenAiJson({
     purpose: 'song educational article',

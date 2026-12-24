@@ -178,9 +178,11 @@ async function generateFrames(jobId, songId) {
     const segmentToCacheKey = new Map()     // Map of segment.id -> cacheKey
 
     for (const segment of segments) {
-      const cacheKey = segment.lyrics && segment.lyrics.trim() !== ''
-        ? normalizeCacheKey(segment.lyrics)
-        : normalizeCacheKey(segment.visualPrompt)
+      const normalizedLyricKey = normalizeCacheKey(segment.lyrics)
+      const strippedPrompt = String(segment.visualPrompt || '')
+        .replace(/\s*repeat of earlier scene for (?:chorus|drop) continuity\.?\s*$/i, '')
+      const normalizedPromptKey = normalizeCacheKey(strippedPrompt)
+      const cacheKey = normalizedLyricKey || normalizedPromptKey || `segment_${segment.id}`
 
       segmentToCacheKey.set(segment.id, cacheKey)
 

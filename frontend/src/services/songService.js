@@ -200,9 +200,13 @@ export function confirmScenes(jobId, scenes, transcriptionSegments, token) {
 // Named alias for clarity at call sites
 export const confirmGenerationScenes = confirmScenes
 
-export function regenerateScenePrompt(songId, lyrics, token) {
+export function regenerateScenePrompt(songId, lyrics, token, sceneContext = null) {
   return request('/generation/scene/regenerate-prompt', {
-    body: JSON.stringify({ songId, lyrics }),
+    body: JSON.stringify({
+      songId,
+      lyrics,
+      ...(sceneContext ? { sceneContext } : {}),
+    }),
     headers: { 'Content-Type': 'application/json' },
     method: 'POST',
     token,

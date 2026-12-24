@@ -1,6 +1,8 @@
 const { Song, GenerationJob, SceneSegment } = require('../models')
 const { requestOpenAiJson } = require('./openaiJsonService')
 const { resolveVisualStyle, getPacingConfig } = require('../config/visualStyles')
+const { buildInterleavedTimeline } = require('./audioEnergyService')
+const { isInstrumentalPlaceholderText } = require('../utils/sceneBlocks')
 
 /**
  * Normalizes text for canonical chorus matching and cache key alignment.
@@ -202,14 +204,28 @@ function createSceneFromGroup(group) {
   }
 }
 
-function buildDefaultVisualPrompt(song, lyrics, style) {
+function buildDefaultVisualPrompt(song, lyrics, style, instrumentalMeta = null) {
   const theme = style?.theme && style.theme !== 'Auto'
     ? style.theme
     : song.theme && !['auto', 'standard'].includes(song.theme.trim().toLowerCase())
       ? song.theme.trim()
       : 'Cinematic Music Video'
-  const lyricSnippet = lyrics ? ` depicting: "${lyrics}"` : ''
   const styleHint = style?.promptGuidance ? ` Style direction: ${style.promptGuidance}` : ''
+
+  if (instrumentalMeta) {
+    const level = instrumentalMeta.energyLevel || 'mid_energy'
+    const role = instrumentalMeta.role || 'break'
+    const energyDescription = level === 'high_energy'
+      ? 'kinetic explosive lighting, sweeping light trails, high-contrast energy surges, and dynamic wide motion'
+      : level === 'building'
+        ? 'rising atmospheric tension, converging volumetric rays, expanding perspective, and glowing anticipation'
+        : (level === 'soft' || level === 'fading')
+          ? 'serene wide establishing lightscape, gentle atmospheric depth, calm reflective tones, and spacious composition'
+          : 'evocative rhythmic music-video landscape with expressive lighting and cohesive motion'
+    return `Cinematic instrumental ${role} visual scene featuring ${energyDescription}. Theme: ${theme}, cohesive color palette, clean high-contrast composition, zero embedded text.${styleHint}`
+  }
+
+  const lyricSnippet = lyrics ? ` depicting: "${lyrics}"` : ''
   return `Cinematic music video scene${lyricSnippet}. Theme: ${theme}, dramatic lighting, cohesive color palette, clean high-contrast composition, zero embedded text.${styleHint}`
 }
 
@@ -225,11 +241,13 @@ function scenePlanValidationError(message) {
   return error
 }
 
-function validateScenePlanResponse(parsedData, blockCount) {
+function validateScenePlanResponse(parsedData, blockCount, timelineItems = null) {
   const rawScenes = parsedData?.scenes
   if (!Array.isArray(rawScenes) || rawScenes.length === 0) {
     throw scenePlanValidationError('Scene plan JSON must contain a non-empty "scenes" array.')
   }
+
+  const hasTimelineKinds = Array.isArray(timelineItems) && timelineItems.length === blockCount
 
   let expectedStart = 0
   const validated = rawScenes.map((scene, idx) => {
@@ -248,6 +266,18 @@ function validateScenePlanResponse(parsedData, blockCount) {
     }
     if (!visualPrompt) {
       throw scenePlanValidationError(`Scene ${idx} must include a non-empty visualPrompt string.`)
+    }
+
+    if (hasTimelineKinds) {
+      const slice = timelineItems.slice(startBlock, endBlock + 1)
+      const hasVocal = slice.some((item) => item?.kind === 'vocal')
+      const hasInstrumental = slice.some((item) => item?.kind === 'instrumental')
+      if (hasVocal && hasInstrumental) {
+        throw scenePlanValidationError(`Scene ${idx} cannot mix vocal and instrumental blocks.`)
+      }
+      if (hasInstrumental && startBlock !== endBlock) {
+        throw scenePlanValidationError(`Scene ${idx} must keep instrumental block ${startBlock} standalone (startBlock === endBlock).`)
+      }
     }
 
     expectedStart = endBlock + 1
@@ -277,12 +307,19 @@ async function generateScenePlan(jobId, songId, options = {}) {
     const style = resolveVisualStyle(options.visualStyle || song.theme)
     const pacing = getPacingConfig(options.scenePacing)
     let rawSegments = song.transcriptionSegments || []
+    const timelineItems = buildInterleavedTimeline(rawSegments, {
+      durationSecs: song.durationSecs,
+      pacingKey: pacing.key,
+      energyProfile: options.audioEnergyProfile || null,
+    })
+    const hasVocalItems = timelineItems.some((item) => item.kind === 'vocal')
+    const hasInstrumentalItems = timelineItems.some((item) => item.kind === 'instrumental')
     const mainHookString = song.title || ''
     let finalScenes = []
     let chosenThemeFromAi = ''
     let activeStyle = style
 
-    if (process.env.OPENAI_API_KEY && rawSegments.length > 0) {
+    if (process.env.OPENAI_API_KEY && timelineItems.length > 0) {
       try {
         const styleSection = style.key === 'auto'
           ? `ART DIRECTION & THEME (AUTO-SELECT):
@@ -294,19 +331,27 @@ async function generateScenePlan(jobId, songId, options = {}) {
 - Art-direction rubric for gpt-image-2: ${style.promptGuidance}
 - Write a 2-3 sentence "visualStyle" bible tailored specifically to this song while strictly honoring the "${style.label}" style (medium, color palette, lighting, camera/composition feel, recurring visual motif).`
 
+        const instrumentalSection = hasInstrumentalItems
+          ? `\nINSTRUMENTAL SECTIONS (NO LYRICS):
+- Keep every [INSTRUMENTAL] block strictly as its own standalone scene (startBlock === endBlock).
+- NEVER merge a vocal block and an [INSTRUMENTAL] block into the same scene, and NEVER merge two [INSTRUMENTAL] blocks together.
+- Choreograph visual progression matching each slot's energy contour: "soft"/"fading" = calm wide establishing atmosphere; "building" = rising tension, converging light, and anticipation; "high_energy" = kinetic explosive climax, bold color contrast, light trails, and dramatic framing ideal behind rhythm-game lanes.
+- If a later instrumental drop echoes an earlier drop, you may reuse the earlier drop's exact visualPrompt with ' Repeat of earlier scene for chorus continuity.' appended for visual continuity and caching.`
+          : ''
+
         const systemPrompt = `You are an expert music video creative director and lyric editor.
-You are provided with ${rawSegments.length} numbered caption blocks (indices 0 to ${rawSegments.length - 1}).
+You are provided with ${timelineItems.length} numbered timeline blocks (indices 0 to ${timelineItems.length - 1}).
 Your job is to:
 1. Choose or lock the song's visual theme ("chosenTheme") and cohesive art-direction style bible ("visualStyle").
-2. Group consecutive caption blocks into natural, semantically coherent visual scenes using inclusive index ranges ("startBlock" to "endBlock").
-3. Write a detailed, cohesive image generation prompt ("visualPrompt") for each scene reflecting BOTH its grouped lyrics AND the song's "visualStyle" (medium, palette, lighting, clean high-contrast framing, zero embedded text/subtitles/watermarks).
+2. Group consecutive vocal caption blocks into natural, semantically coherent visual scenes using inclusive index ranges ("startBlock" to "endBlock").
+3. Write a detailed, cohesive image generation prompt ("visualPrompt") for each scene reflecting BOTH its grouped lyrics/energy AND the song's "visualStyle" (medium, palette, lighting, clean high-contrast framing, zero embedded text/subtitles/watermarks).
 
 ${styleSection}
 
 GROUPING RULES:
 - SEMANTIC COMPLETENESS FIRST: NEVER split a sentence, clause, or coupled lyric thought across two scenes, and NEVER attach the start of a new thought (for example, "I stop") onto the end of the previous scene just to pad duration.
 ${pacing.groupingRules}
-- EXACT COVERAGE: Every caption block from 0 to ${rawSegments.length - 1} must be covered once in order: scenes[0].startBlock === 0, scenes[k].startBlock === scenes[k - 1].endBlock + 1, and scenes[last].endBlock === ${rawSegments.length - 1}.
+- EXACT COVERAGE: Every block from 0 to ${timelineItems.length - 1} must be covered once in order: scenes[0].startBlock === 0, scenes[k].startBlock === scenes[k - 1].endBlock + 1, and scenes[last].endBlock === ${timelineItems.length - 1}.${instrumentalSection}
 
 HOOK & CHORUS PROMPT REUSE RULE:
 - Group repeated chorus/hook blocks identically whenever possible.
@@ -329,20 +374,29 @@ CRITICAL SYNTAX: Never use literal newlines or line breaks inside string values.
 Return ONLY raw valid JSON. Do not wrap in markdown or code blocks.
 </output_format>`
 
-        const blocksStr = rawSegments.map((b, idx) => {
+        const blocksStr = timelineItems.map((b, idx) => {
           const bStart = Number(b.start ?? b.startTime ?? 0)
           const bEnd = Number(b.end ?? b.endTime ?? bStart)
           const bText = (b.text || b.lyrics || '').trim()
+          if (b.kind === 'instrumental') {
+            const pct = Math.round((Number(b.avgEnergy) || 0.5) * 100)
+            return `Block ${idx} [${bStart.toFixed(2)}s - ${bEnd.toFixed(2)}s] [INSTRUMENTAL | ${b.role || 'break'} | ${b.energyLevel || 'mid_energy'} (${pct}%)]: ${bText}`
+          }
           return `Block ${idx} [${bStart.toFixed(2)}s - ${bEnd.toFixed(2)}s]: ${bText}`
         }).join('\n')
+
+        const rawSongLyrics = song.rawLyrics || song.lyrics || ''
+        const lyricsSectionText = !hasVocalItems && isInstrumentalPlaceholderText(rawSongLyrics)
+          ? 'Purely instrumental track (no lyrics).'
+          : (rawSongLyrics || 'No lyrics provided.')
 
         const userMessage = `Title: ${song.title}
 Artist: ${song.artist}
 Requested Style: ${style.key === 'auto' ? 'Auto (choose best fit from song)' : style.label}
 Full Track Lyrics:
-${song.rawLyrics || song.lyrics || 'No lyrics provided.'}
+${lyricsSectionText}
 
-Caption Blocks (0 to ${rawSegments.length - 1}):
+Timeline Blocks (0 to ${timelineItems.length - 1}):
 ${blocksStr}`
 
         const validatedScenes = await requestOpenAiJson({
@@ -352,7 +406,7 @@ ${blocksStr}`
           temperature: 0.25,
           maxTokens: 8192,
           validate: (parsed) => {
-            const scenes = validateScenePlanResponse(parsed, rawSegments.length)
+            const scenes = validateScenePlanResponse(parsed, timelineItems.length, timelineItems)
             return {
               chosenTheme: typeof parsed?.chosenTheme === 'string' ? parsed.chosenTheme.trim() : '',
               visualStyle: typeof parsed?.visualStyle === 'string' ? parsed.visualStyle.trim() : '',
@@ -367,14 +421,28 @@ ${blocksStr}`
         }
 
         finalScenes = validatedScenes.scenes.map((scene) => {
-          const group = rawSegments.slice(scene.startBlock, scene.endBlock + 1)
+          const group = timelineItems.slice(scene.startBlock, scene.endBlock + 1)
+          if (group[0]?.kind === 'instrumental') {
+            const inst = group[0]
+            return {
+              startTime: inst.start,
+              endTime: inst.end,
+              lyrics: inst.text,
+              blocks: [],
+              isInstrumental: true,
+              instrumentalLabel: inst.text,
+              energyLevel: inst.energyLevel,
+              role: inst.role,
+              visualPrompt: scene.visualPrompt.trim() || buildDefaultVisualPrompt(song, null, activeStyle, inst),
+            }
+          }
           const fallbackLyrics = group.map((g) => (g.text || g.lyrics || '').trim()).filter(Boolean).join(' ')
           return {
             ...createSceneFromGroup(group),
             visualPrompt: scene.visualPrompt.trim() || buildDefaultVisualPrompt(song, fallbackLyrics, activeStyle),
           }
         })
-        console.log(`[aiScenePlanner] LLM grouped ${rawSegments.length} caption blocks into ${finalScenes.length} semantic scenes (style=${chosenThemeFromAi || style.theme}, pacing=${pacing.key}).`)
+        console.log(`[aiScenePlanner] LLM grouped ${timelineItems.length} timeline blocks into ${finalScenes.length} semantic scenes (style=${chosenThemeFromAi || style.theme}, pacing=${pacing.key}, instrumental=${hasInstrumentalItems}).`)
       } catch (llmError) {
         console.warn(`[aiScenePlanner] LLM scene grouping failed. Falling back to deterministic blocks:`, llmError.message)
       }
@@ -389,24 +457,65 @@ ${blocksStr}`
       await song.update({ theme: chosenThemeFromAi })
     }
 
-    if (finalScenes.length === 0) {
-      if (pacing.isolateEachBlock && rawSegments.length > 0) {
-        finalScenes = rawSegments.map((seg) => createSceneFromGroup([seg]))
-        console.warn(`[aiScenePlanner] Using line-by-line deterministic fallback (${finalScenes.length} scenes).`)
-      } else {
-        const fallbackBlocks = buildHookAwareSceneBlocks(rawSegments, mainHookString)
-        console.warn(`[aiScenePlanner] Using deterministic scene block fallback (${fallbackBlocks.length} scenes).`)
-        finalScenes = fallbackBlocks.length > 0 ? fallbackBlocks : buildDeterministicSceneBlocks(rawSegments)
+    if (finalScenes.length === 0 && timelineItems.length > 0) {
+      const fallbackScenes = []
+      let vocalRun = []
+
+      const flushVocalRun = () => {
+        if (vocalRun.length === 0) return
+        if (pacing.isolateEachBlock) {
+          fallbackScenes.push(...vocalRun.map((seg) => createSceneFromGroup([seg])))
+        } else {
+          const grouped = buildHookAwareSceneBlocks(vocalRun, mainHookString)
+          fallbackScenes.push(...(grouped.length > 0 ? grouped : buildDeterministicSceneBlocks(vocalRun)))
+        }
+        vocalRun = []
       }
+
+      for (const item of timelineItems) {
+        if (item.kind === 'instrumental') {
+          flushVocalRun()
+          fallbackScenes.push({
+            startTime: item.start,
+            endTime: item.end,
+            lyrics: item.text,
+            blocks: [],
+            isInstrumental: true,
+            instrumentalLabel: item.text,
+            energyLevel: item.energyLevel,
+            role: item.role,
+            visualPrompt: buildDefaultVisualPrompt(song, null, activeStyle, item),
+          })
+        } else {
+          vocalRun.push(item)
+        }
+      }
+      flushVocalRun()
+
+      finalScenes = fallbackScenes
+      console.warn(`[aiScenePlanner] Using deterministic fallback (${finalScenes.length} scenes, pacing=${pacing.key}, instrumental=${hasInstrumentalItems}).`)
     }
 
     // Map to final SceneSegment model objects
     const sceneRecords = finalScenes.map((scene) => {
-      const lyrics = sanitizeLyrics(scene.lyrics || scene.text)
       const st = Number(scene.startTime)
       const et = Number(scene.endTime)
       const sceneStart = isNaN(st) ? 0 : Number(st.toFixed(2))
       const sceneEnd = isNaN(et) ? 0 : Number(et.toFixed(2))
+
+      if (scene.isInstrumental) {
+        return {
+          jobId: jobId,
+          songId: songId,
+          startTime: sceneStart,
+          endTime: sceneEnd,
+          lyrics: scene.instrumentalLabel || scene.lyrics || '[Instrumental Section]',
+          visualPrompt: scene.visualPrompt || buildDefaultVisualPrompt(song, null, activeStyle, scene),
+          blocks: [],
+        }
+      }
+
+      const lyrics = sanitizeLyrics(scene.lyrics || scene.text)
 
       let blocks = Array.isArray(scene.blocks) && scene.blocks.length > 0 ? scene.blocks : []
       if (blocks.length === 0) {
