@@ -325,6 +325,149 @@ describe('aiScenePlanner instrumental handling', () => {
     expect(fallbackRecords.length).toBeGreaterThanOrEqual(3)
     expect(fallbackRecords.every((r) => r.blocks.length === 0)).toBe(true)
     expect(fallbackRecords.every((r) => /^\[Instrumental/.test(r.lyrics))).toBe(true)
+    for (let i = 1; i < fallbackRecords.length; i += 1) {
+      expect(fallbackRecords[i].visualPrompt).not.toBe(fallbackRecords[i - 1].visualPrompt)
+    }
+  })
+
+  it('rejects duplicate prompts within the same consecutive instrumental run while allowing reuse across separate drops', () => {
+    const sameRunTimeline = [
+      { kind: 'instrumental', start: 0, end: 4, text: '[Instrumental Drop — High Energy]' },
+      { kind: 'instrumental', start: 4, end: 8, text: '[Instrumental Drop — High Energy]' },
+      { kind: 'instrumental', start: 8, end: 12, text: '[Instrumental Drop — High Energy]' },
+    ]
+
+    // Adjacent duplicate (even with continuity suffix) must be rejected
+    expect(() => validateScenePlanResponse({
+      scenes: [
+        { startBlock: 0, endBlock: 0, visualPrompt: 'Towering neon cyclone.' },
+        { startBlock: 1, endBlock: 1, visualPrompt: 'Towering neon cyclone. Repeat of earlier scene for chorus continuity.' },
+        { startBlock: 2, endBlock: 2, visualPrompt: 'Overhead view of glowing rings.' },
+      ],
+    }, 3, sameRunTimeline)).toThrow(/consecutive instrumental run/i)
+
+    // Non-adjacent duplicate within the same consecutive run must also be rejected
+    expect(() => validateScenePlanResponse({
+      scenes: [
+        { startBlock: 0, endBlock: 0, visualPrompt: 'Towering neon cyclone.' },
+        { startBlock: 1, endBlock: 1, visualPrompt: 'Sweeping close-up through shards.' },
+        { startBlock: 2, endBlock: 2, visualPrompt: 'Towering neon cyclone.' },
+      ],
+    }, 3, sameRunTimeline)).toThrow(/consecutive instrumental run/i)
+
+    // Separate drop after a vocal scene may reuse Drop 1's distinct shot sequence
+    const separateDropsTimeline = [
+      { kind: 'instrumental', start: 0, end: 4, text: '[Instrumental Drop — High Energy]' },
+      { kind: 'instrumental', start: 4, end: 8, text: '[Instrumental Drop — High Energy]' },
+      { kind: 'vocal', start: 8, end: 12, text: 'Why are you my clarity' },
+      { kind: 'instrumental', start: 12, end: 16, text: '[Instrumental Drop — High Energy]' },
+      { kind: 'instrumental', start: 16, end: 20, text: '[Instrumental Drop — High Energy]' },
+    ]
+
+    const valid = validateScenePlanResponse({
+      scenes: [
+        { startBlock: 0, endBlock: 0, visualPrompt: 'Wide eruption of frozen waves.' },
+        { startBlock: 1, endBlock: 1, visualPrompt: 'Low-angle orbit through flying glass.' },
+        { startBlock: 2, endBlock: 2, visualPrompt: 'Close-up beneath prism light.' },
+        { startBlock: 3, endBlock: 3, visualPrompt: 'Wide eruption of frozen waves. Repeat of earlier scene for chorus continuity.' },
+        { startBlock: 4, endBlock: 4, visualPrompt: 'Low-angle orbit through flying glass. Repeat of earlier scene for chorus continuity.' },
+      ],
+    }, 5, separateDropsTimeline)
+    expect(valid).toHaveLength(5)
+  })
+
+  it('labels multi-shot instrumental runs and retries when the LLM repeats a same-run instrumental prompt', async () => {
+    const song = await Song.create({
+      creatorId: creator.id,
+      title: 'Clarity Multi-Shot Test',
+      artist: 'DJ Test',
+      theme: 'Synthwave Glow',
+      durationSecs: 20,
+      rawLyrics: 'If our love is tragedy',
+      status: 'GENERATING',
+      transcriptionSegments: [
+        { id: 'v1', start: 0, end: 5, text: 'If our love is tragedy' },
+      ],
+    })
+    const job = await GenerationJob.create({ songId: song.id, status: 'PROCESSING' })
+
+    const bins = Array.from({ length: 20 }, (_, s) => ({
+      start: s,
+      end: s + 1,
+      rms: 0.35,
+      energy: s >= 5 ? 0.92 : 0.55,
+    }))
+    const energyProfile = { durationSecs: 20, binDurationSecs: 1, referenceRms: 0.4, bins }
+
+    const timeline = buildInterleavedTimeline(song.transcriptionSegments, {
+      durationSecs: 20,
+      pacingKey: 'dynamic',
+      energyProfile,
+    })
+    const instIndices = timeline
+      .map((item, idx) => (item.kind === 'instrumental' ? idx : -1))
+      .filter((idx) => idx >= 0)
+    expect(instIndices.length).toBeGreaterThanOrEqual(3)
+
+    // First attempt illegally repeats one prompt across consecutive instrumental shots
+    mockChatCreate
+      .mockResolvedValueOnce({
+        choices: [{
+          message: {
+            content: JSON.stringify({
+              chosenTheme: 'Synthwave Glow',
+              visualStyle: 'Frozen ocean illuminated by cyan and crimson light.',
+              scenes: timeline.map((item, idx) => ({
+                startBlock: idx,
+                endBlock: idx,
+                visualPrompt: item.kind === 'instrumental'
+                  ? (idx === instIndices[0]
+                    ? 'Towering frozen ocean cyclone erupts upward.'
+                    : 'Towering frozen ocean cyclone erupts upward. Repeat of earlier scene for chorus continuity.')
+                  : 'Lovers stand on cracked ice under dim cyan sky.',
+              })),
+            }),
+          },
+        }],
+      })
+      // Second attempt (repair retry) returns distinct progression shots
+      .mockResolvedValueOnce({
+        choices: [{
+          message: {
+            content: JSON.stringify({
+              chosenTheme: 'Synthwave Glow',
+              visualStyle: 'Frozen ocean illuminated by cyan and crimson light.',
+              scenes: timeline.map((item, idx) => ({
+                startBlock: idx,
+                endBlock: idx,
+                visualPrompt: item.kind === 'instrumental'
+                  ? `Distinct instrumental shot ${idx} with unique camera angle and lighting.`
+                  : 'Lovers stand on cracked ice under dim cyan sky.',
+              })),
+            }),
+          },
+        }],
+      })
+
+    const records = await generateScenePlan(job.id, song.id, {
+      visualStyle: 'synthwave-glow',
+      scenePacing: 'dynamic',
+      audioEnergyProfile: energyProfile,
+    })
+
+    expect(mockChatCreate).toHaveBeenCalledTimes(2)
+    const firstUserPrompt = mockChatCreate.mock.calls[0][0].messages[1].content
+    expect(firstUserPrompt).toContain(`shot 1 of ${instIndices.length}`)
+    expect(firstUserPrompt).toContain(`shot 2 of ${instIndices.length}`)
+    expect(firstUserPrompt).toContain(`shot ${instIndices.length} of ${instIndices.length}`)
+
+    const retryUserPrompt = mockChatCreate.mock.calls[1][0].messages[1].content
+    expect(retryUserPrompt).toMatch(/consecutive instrumental run/i)
+
+    const instPrompts = records
+      .filter((r) => /^\[Instrumental/.test(r.lyrics))
+      .map((r) => r.visualPrompt)
+    expect(new Set(instPrompts).size).toBe(instIndices.length)
   })
 })
 

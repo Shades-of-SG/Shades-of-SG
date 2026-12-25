@@ -18,6 +18,46 @@ function normalizeText(str) {
     .trim()
 }
 
+function normalizePromptForDedup(prompt) {
+  return normalizeText(
+    String(prompt || '').replace(/\s*repeat of earlier scene for (?:chorus|drop) continuity\.?\s*$/i, '')
+  )
+}
+
+const INSTRUMENTAL_SHOT_PROGRESSION = Object.freeze([
+  'wide establishing shot introducing the full environment and atmosphere',
+  'dramatic low-angle surge pushing upward toward the focal energy',
+  'sweeping lateral tracking close-up cutting through moving particles and light',
+  'high-altitude overhead vortex revealing geometric motion trails below',
+  'panoramic silhouette climax framed symmetrically with maximum contrast',
+  'atmospheric pull-back drifting across lingering reflections and light trails',
+])
+
+function annotateInstrumentalRuns(items) {
+  if (!Array.isArray(items) || items.length === 0) return []
+  const annotated = items.map((item) => ({ ...item }))
+  let i = 0
+  while (i < annotated.length) {
+    if (annotated[i]?.kind !== 'instrumental') {
+      i += 1
+      continue
+    }
+    let j = i
+    while (j < annotated.length && annotated[j]?.kind === 'instrumental') {
+      j += 1
+    }
+    const runLength = j - i
+    for (let k = i; k < j; k += 1) {
+      const beatIndex = k - i
+      annotated[k].beatIndex = beatIndex
+      annotated[k].runIndex = beatIndex + 1
+      annotated[k].runLength = runLength
+    }
+    i = j
+  }
+  return annotated
+}
+
 /**
  * Checks if a transcription segment matches the song's main hook or title.
  */
@@ -215,6 +255,8 @@ function buildDefaultVisualPrompt(song, lyrics, style, instrumentalMeta = null) 
   if (instrumentalMeta) {
     const level = instrumentalMeta.energyLevel || 'mid_energy'
     const role = instrumentalMeta.role || 'break'
+    const beatIndex = Number(instrumentalMeta.beatIndex) || 0
+    const shotFraming = INSTRUMENTAL_SHOT_PROGRESSION[beatIndex % INSTRUMENTAL_SHOT_PROGRESSION.length]
     const energyDescription = level === 'high_energy'
       ? 'kinetic explosive lighting, sweeping light trails, high-contrast energy surges, and dynamic wide motion'
       : level === 'building'
@@ -222,7 +264,7 @@ function buildDefaultVisualPrompt(song, lyrics, style, instrumentalMeta = null) 
         : (level === 'soft' || level === 'fading')
           ? 'serene wide establishing lightscape, gentle atmospheric depth, calm reflective tones, and spacious composition'
           : 'evocative rhythmic music-video landscape with expressive lighting and cohesive motion'
-    return `Cinematic instrumental ${role} visual scene featuring ${energyDescription}. Theme: ${theme}, cohesive color palette, clean high-contrast composition, zero embedded text.${styleHint}`
+    return `Cinematic instrumental ${role} visual scene (${shotFraming}) featuring ${energyDescription}. Theme: ${theme}, cohesive color palette, clean high-contrast composition, zero embedded text.${styleHint}`
   }
 
   const lyricSnippet = lyrics ? ` depicting: "${lyrics}"` : ''
@@ -248,6 +290,7 @@ function validateScenePlanResponse(parsedData, blockCount, timelineItems = null)
   }
 
   const hasTimelineKinds = Array.isArray(timelineItems) && timelineItems.length === blockCount
+  const currentInstrumentalRunPrompts = new Set()
 
   let expectedStart = 0
   const validated = rawScenes.map((scene, idx) => {
@@ -278,6 +321,17 @@ function validateScenePlanResponse(parsedData, blockCount, timelineItems = null)
       if (hasInstrumental && startBlock !== endBlock) {
         throw scenePlanValidationError(`Scene ${idx} must keep instrumental block ${startBlock} standalone (startBlock === endBlock).`)
       }
+      if (hasInstrumental) {
+        const dedupKey = normalizePromptForDedup(visualPrompt)
+        if (dedupKey && currentInstrumentalRunPrompts.has(dedupKey)) {
+          throw scenePlanValidationError(
+            `Scene ${idx} repeats an earlier visualPrompt within the same consecutive instrumental run; every consecutive instrumental shot must have a distinct visualPrompt.`
+          )
+        }
+        if (dedupKey) currentInstrumentalRunPrompts.add(dedupKey)
+      } else {
+        currentInstrumentalRunPrompts.clear()
+      }
     }
 
     expectedStart = endBlock + 1
@@ -307,11 +361,11 @@ async function generateScenePlan(jobId, songId, options = {}) {
     const style = resolveVisualStyle(options.visualStyle || song.theme)
     const pacing = getPacingConfig(options.scenePacing)
     let rawSegments = song.transcriptionSegments || []
-    const timelineItems = buildInterleavedTimeline(rawSegments, {
+    const timelineItems = annotateInstrumentalRuns(buildInterleavedTimeline(rawSegments, {
       durationSecs: song.durationSecs,
       pacingKey: pacing.key,
       energyProfile: options.audioEnergyProfile || null,
-    })
+    }))
     const hasVocalItems = timelineItems.some((item) => item.kind === 'vocal')
     const hasInstrumentalItems = timelineItems.some((item) => item.kind === 'instrumental')
     const mainHookString = song.title || ''
@@ -336,7 +390,9 @@ async function generateScenePlan(jobId, songId, options = {}) {
 - Keep every [INSTRUMENTAL] block strictly as its own standalone scene (startBlock === endBlock).
 - NEVER merge a vocal block and an [INSTRUMENTAL] block into the same scene, and NEVER merge two [INSTRUMENTAL] blocks together.
 - Choreograph visual progression matching each slot's energy contour: "soft"/"fading" = calm wide establishing atmosphere; "building" = rising tension, converging light, and anticipation; "high_energy" = kinetic explosive climax, bold color contrast, light trails, and dramatic framing ideal behind rhythm-game lanes.
-- If a later instrumental drop echoes an earlier drop, you may reuse the earlier drop's exact visualPrompt with ' Repeat of earlier scene for chorus continuity.' appended for visual continuity and caching.`
+- MULTI-SHOT VISUAL PROGRESSION: When an instrumental section spans multiple consecutive blocks (labeled "shot 1 of N", "shot 2 of N", ...), EVERY shot in that consecutive run MUST have a genuinely distinct visualPrompt with a different camera angle, framing, focal subject, or motion beat (for example: wide establishing -> explosive low-angle surge -> flying through debris/light -> sweeping overhead orbit -> peak climax burst -> drifting aftermath) while staying cohesive with visualStyle.
+- NEVER copy the same visualPrompt or append ' Repeat of earlier scene for chorus continuity.' across consecutive/same-run instrumental blocks.
+- Only across SEPARATE drops divided by vocal scenes (e.g., Drop 2 later in the song echoing Drop 1) may you reuse Drop 1's corresponding shot sequence (Drop 2 shot 1 reusing Drop 1 shot 1, Drop 2 shot 2 reusing Drop 1 shot 2, etc.) with ' Repeat of earlier scene for chorus continuity.' appended — never reusing one prompt for multiple shots of the same run.`
           : ''
 
         const systemPrompt = `You are an expert music video creative director and lyric editor.
@@ -380,7 +436,8 @@ Return ONLY raw valid JSON. Do not wrap in markdown or code blocks.
           const bText = (b.text || b.lyrics || '').trim()
           if (b.kind === 'instrumental') {
             const pct = Math.round((Number(b.avgEnergy) || 0.5) * 100)
-            return `Block ${idx} [${bStart.toFixed(2)}s - ${bEnd.toFixed(2)}s] [INSTRUMENTAL | ${b.role || 'break'} | ${b.energyLevel || 'mid_energy'} (${pct}%)]: ${bText}`
+            const shotLabel = b.runLength > 1 ? ` | shot ${b.runIndex} of ${b.runLength}` : ''
+            return `Block ${idx} [${bStart.toFixed(2)}s - ${bEnd.toFixed(2)}s] [INSTRUMENTAL | ${b.role || 'break'}${shotLabel} | ${b.energyLevel || 'mid_energy'} (${pct}%)]: ${bText}`
           }
           return `Block ${idx} [${bStart.toFixed(2)}s - ${bEnd.toFixed(2)}s]: ${bText}`
         }).join('\n')
@@ -433,6 +490,7 @@ ${blocksStr}`
               instrumentalLabel: inst.text,
               energyLevel: inst.energyLevel,
               role: inst.role,
+              beatIndex: inst.beatIndex,
               visualPrompt: scene.visualPrompt.trim() || buildDefaultVisualPrompt(song, null, activeStyle, inst),
             }
           }
@@ -484,6 +542,7 @@ ${blocksStr}`
             instrumentalLabel: item.text,
             energyLevel: item.energyLevel,
             role: item.role,
+            beatIndex: item.beatIndex,
             visualPrompt: buildDefaultVisualPrompt(song, null, activeStyle, item),
           })
         } else {
