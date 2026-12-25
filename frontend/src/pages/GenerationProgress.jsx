@@ -25,12 +25,13 @@ import {
   Scissors,
   Sparkles,
   Trash2,
+  Upload,
   X,
 } from 'lucide-react'
 import CreatorPageShell from '../components/CreatorPageShell'
 import GenerationStatusBadge from '../components/GenerationStatusBadge'
 import { useAuth } from '../context/AuthContext'
-import { getGenerationJob, retryGenerationJob, confirmGenerationScenes, regenerateScenePrompt } from '../services/songService'
+import { getGenerationJob, retryGenerationJob, confirmGenerationScenes, regenerateScenePrompt, uploadAudio } from '../services/songService'
 import {
   findDefaultSplitIndex,
   getBlockWords,
@@ -1047,6 +1048,10 @@ export default function GenerationProgress() {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState(null)
   const [pollTrigger, setPollTrigger] = useState(0)
+  const [uploadingAudio, setUploadingAudio] = useState(false)
+  const [retrying, setRetrying] = useState(false)
+  const [uploadAudioError, setUploadAudioError] = useState('')
+  const audioUploadInputRef = useRef(null)
   
   const [isPhase1Expanded, setIsPhase1Expanded] = useState(false)
   const [isPhase2Expanded, setIsPhase2Expanded] = useState(false)
@@ -1197,6 +1202,44 @@ export default function GenerationProgress() {
     setPollTrigger(t => t + 1)
   }
 
+  const MAX_UPLOAD_AUDIO_BYTES = 50 * 1024 * 1024
+
+  const handleUploadAudioAndResume = async (event) => {
+    const file = event.target.files?.[0]
+    event.target.value = ''
+    if (!file) return
+
+    if (file.size > MAX_UPLOAD_AUDIO_BYTES) {
+      setUploadAudioError('The audio file is too large. Upload a file up to 50MB.')
+      return
+    }
+
+    setUploadAudioError('')
+    setUploadingAudio(true)
+    try {
+      const targetSongId = jobData?.songId || jobData?.song?.id
+      const updatedSong = await uploadAudio(targetSongId, file, token)
+      await retryGenerationJob(jobData.id, token)
+      setJobData((prev) => prev ? {
+        ...prev,
+        status: 'PROCESSING',
+        errorMessage: null,
+        song: {
+          ...prev.song,
+          audioUrl: updatedSong?.audioUrl || prev.song?.audioUrl,
+          audioFileName: updatedSong?.audioFileName || file.name,
+          durationSecs: updatedSong?.durationSecs ?? prev.song?.durationSecs,
+        },
+      } : prev)
+      setPollTrigger((t) => t + 1)
+    } catch (err) {
+      console.error('Upload audio and resume failed:', err)
+      setUploadAudioError(err?.message || 'Failed to upload audio and resume generation.')
+    } finally {
+      setUploadingAudio(false)
+    }
+  }
+
   return (
     <CreatorPageShell
       actions={
@@ -1234,23 +1277,63 @@ export default function GenerationProgress() {
               {jobData?.errorMessage && (
                 <p className="gp-failed-box__msg">{jobData.errorMessage}</p>
               )}
-              <button
-                className="studio-button studio-button--primary gp-retry-btn"
-                onClick={async () => {
-                  try {
-                    await retryGenerationJob(jobData.id, token)
-                    setJobData(prev => prev ? { ...prev, status: 'PROCESSING', errorMessage: null } : prev)
-                    setPollTrigger(t => t + 1)
-                  } catch (err) {
-                    console.error('Retry failed:', err)
-                    alert('Failed to retry generation. Please try again.')
-                  }
-                }}
-                type="button"
-              >
-                <RefreshCw aria-hidden="true" size={16} />
-                Retry / Resume Generation
-              </button>
+              <div className="gp-failed-box__actions">
+                <button
+                  className="studio-button studio-button--primary gp-retry-btn"
+                  disabled={retrying || uploadingAudio}
+                  onClick={async () => {
+                    setUploadAudioError('')
+                    setRetrying(true)
+                    try {
+                      await retryGenerationJob(jobData.id, token)
+                      setJobData(prev => prev ? { ...prev, status: 'PROCESSING', errorMessage: null } : prev)
+                      setPollTrigger(t => t + 1)
+                    } catch (err) {
+                      console.error('Retry failed:', err)
+                      alert('Failed to retry generation. Please try again.')
+                    } finally {
+                      setRetrying(false)
+                    }
+                  }}
+                  type="button"
+                >
+                  <RefreshCw aria-hidden="true" className={retrying ? 'gp-spin' : undefined} size={16} />
+                  {retrying ? 'Retrying...' : 'Retry / Resume Generation'}
+                </button>
+                {!hasAudio && (
+                  <>
+                    <input
+                      accept="audio/*,.mp3,.m4a,.wav,.webm,video/mp4,video/webm"
+                      aria-label="Upload audio file to resume generation"
+                      className="sr-only"
+                      onChange={handleUploadAudioAndResume}
+                      ref={audioUploadInputRef}
+                      type="file"
+                    />
+                    <button
+                      className="studio-button studio-button--secondary gp-upload-resume-btn"
+                      disabled={retrying || uploadingAudio}
+                      onClick={() => audioUploadInputRef.current?.click()}
+                      type="button"
+                    >
+                      {uploadingAudio ? (
+                        <>
+                          <Loader2 aria-hidden="true" className="gp-spin" size={16} />
+                          Uploading Audio &amp; Resuming...
+                        </>
+                      ) : (
+                        <>
+                          <Upload aria-hidden="true" size={16} />
+                          Upload Audio &amp; Resume
+                        </>
+                      )}
+                    </button>
+                  </>
+                )}
+              </div>
+              {uploadAudioError && (
+                <p className="gp-failed-box__upload-error" role="alert">{uploadAudioError}</p>
+              )}
             </div>
           )}
 

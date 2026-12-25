@@ -9,7 +9,9 @@ const router = express.Router();
 router.param('id', validateUuidParam('id', 'Song ID must be a valid UUID.'));
 const SUPPORTED_MEDIA_MIME_TYPES = new Set([
     'audio/mpeg',
+    'audio/mp3',
     'audio/mp4',
+    'audio/m4a',
     'audio/x-m4a',
     'audio/wav',
     'audio/x-wav',

@@ -447,4 +447,148 @@ describe('YouTube extraction configuration', () => {
             message: 'Extracted YouTube audio is too large for AI transcription.',
         });
     });
+
+    test('reports cookie health diagnostics and proxy status without exposing cookie values', () => {
+        const netscapeCookies = [
+            '# Netscape HTTP Cookie File',
+            '.youtube.com\tTRUE\t/\tTRUE\t1893456000\tVISITOR_INFO1_LIVE\tsecret-visitor-value',
+            '#HttpOnly_.youtube.com\tTRUE\t/\tTRUE\t1893456000\t__Secure-3PSID\tsecret-auth-value',
+        ].join('\n');
+        process.env.YOUTUBE_COOKIES_BASE64 = Buffer.from(netscapeCookies).toString('base64');
+        process.env.YT_DLP_PROXY = 'http://proxyuser:proxypass@proxy.example.com:8080';
+
+        const existsSpy = jest.spyOn(fs, 'existsSync').mockReturnValue(false);
+        const status = getAudioExtractionConfigStatus();
+
+        expect(existsSpy).toHaveBeenCalled();
+        expect(status).toMatchObject({
+            cookiesConfigured: true,
+            cookieSource: 'env-base64',
+            cookieCount: 2,
+            hasYoutubeAuthCookies: true,
+            proxyConfigured: true,
+        });
+        expect(JSON.stringify(status)).not.toContain('secret-visitor-value');
+        expect(JSON.stringify(status)).not.toContain('secret-auth-value');
+        expect(JSON.stringify(status)).not.toContain('proxypass');
+    });
+
+    test('passes YT_DLP_PROXY via --proxy and redacts proxy credentials in failure messages and logs', async () => {
+        process.env.YT_DLP_PROXY = 'http://proxyuser:supersecret@proxy.example.com:8080';
+        const child = mockProcess();
+        const errSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+
+        const resultPromise = runYtDlp(['--no-progress', 'https://www.youtube.com/watch?v=abcdefghijk']);
+        child.emit('close', 0);
+
+        await expect(resultPromise).resolves.toBeUndefined();
+        expect(mockSpawn).toHaveBeenCalledWith(expect.any(String), expect.arrayContaining([
+            '--proxy', 'http://proxyuser:supersecret@proxy.example.com:8080',
+        ]), { windowsHide: true });
+
+        const failure = createYtDlpFailure(
+            'ERROR: ProxyError: Unable to connect to http://proxyuser:supersecret@proxy.example.com:8080',
+            'fallback'
+        );
+        expect(failure.message).toContain('http://<redacted>@proxy.example.com:8080');
+        expect(failure.message).not.toContain('supersecret');
+        expect(errSpy).toHaveBeenCalledWith(expect.stringContaining('http://<redacted>@proxy.example.com:8080'));
+        expect(errSpy).not.toHaveBeenCalledWith(expect.stringContaining('supersecret'));
+        errSpy.mockRestore();
+    });
+
+    test('retries once without cookies using fallback player clients when primary hits a bot challenge and succeeds', async () => {
+        process.env.YOUTUBE_COOKIES_BASE64 = Buffer.from(
+            '# Netscape HTTP Cookie File\n.youtube.com\tTRUE\t/\tTRUE\t1893456000\tSAPISID\tval\n'
+        ).toString('base64');
+        delete process.env.YT_DLP_FALLBACK_CLIENTS;
+        delete process.env.YT_DLP_DISABLE_CLIENT_FALLBACK;
+
+        const firstChild = new EventEmitter();
+        firstChild.stdout = new EventEmitter();
+        firstChild.stderr = new EventEmitter();
+
+        const secondChild = new EventEmitter();
+        secondChild.stdout = new EventEmitter();
+        secondChild.stderr = new EventEmitter();
+
+        const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+        const errSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+
+        mockSpawn
+            .mockImplementationOnce(() => {
+                process.nextTick(() => {
+                    firstChild.stderr.emit('data', Buffer.from("ERROR: Sign in to confirm you're not a bot. Use --cookies for the authentication."));
+                    firstChild.emit('close', 1);
+                });
+                return firstChild;
+            })
+            .mockImplementationOnce((_cmd, args) => {
+                const outputTemplate = args[args.indexOf('-o') + 1];
+                const infoPath = outputTemplate.replace('.%(ext)s', '.info.json');
+                const audioPath = outputTemplate.replace('.%(ext)s', '.m4a');
+                fs.writeFileSync(infoPath, JSON.stringify({ id: 'rG-Fs7de_9o', title: 'Bad Apple', duration: 220 }));
+                fs.writeFileSync(audioPath, Buffer.from('fake-audio-bytes'));
+                process.nextTick(() => secondChild.emit('close', 0));
+                return secondChild;
+            });
+
+        const result = await extractAudioFromYouTube('https://youtu.be/rG-Fs7de_9o');
+        try {
+            expect(mockSpawn).toHaveBeenCalledTimes(2);
+            const firstArgs = mockSpawn.mock.calls[0][1];
+            const secondArgs = mockSpawn.mock.calls[1][1];
+            expect(firstArgs).toContain('--cookies');
+            expect(secondArgs).not.toContain('--cookies');
+            expect(secondArgs).toContain('--extractor-args');
+            expect(secondArgs).toContain('youtube:player_client=android_vr,tv');
+            expect(result.durationSecs).toBe(220);
+            expect(result.title).toBe('Bad Apple');
+        } finally {
+            await result.cleanup();
+            warnSpy.mockRestore();
+            errSpy.mockRestore();
+        }
+    });
+
+    test('throws the original actionable bot-check error when the cookieless fallback retry also fails', async () => {
+        process.env.YOUTUBE_COOKIES_BASE64 = Buffer.from(
+            '# Netscape HTTP Cookie File\n.youtube.com\tTRUE\t/\tTRUE\t1893456000\tSAPISID\tval\n'
+        ).toString('base64');
+
+        const firstChild = new EventEmitter();
+        firstChild.stdout = new EventEmitter();
+        firstChild.stderr = new EventEmitter();
+
+        const secondChild = new EventEmitter();
+        secondChild.stdout = new EventEmitter();
+        secondChild.stderr = new EventEmitter();
+
+        const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+        const errSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+
+        mockSpawn
+            .mockImplementationOnce(() => {
+                process.nextTick(() => {
+                    firstChild.stderr.emit('data', Buffer.from("ERROR: Sign in to confirm you're not a bot. Use --cookies for the authentication."));
+                    firstChild.emit('close', 1);
+                });
+                return firstChild;
+            })
+            .mockImplementationOnce(() => {
+                process.nextTick(() => {
+                    secondChild.stderr.emit('data', Buffer.from('ERROR: [youtube] rG-Fs7de_9o: Video unavailable'));
+                    secondChild.emit('close', 1);
+                });
+                return secondChild;
+            });
+
+        await expect(extractAudioFromYouTube('https://youtu.be/rG-Fs7de_9o')).rejects.toMatchObject({
+            status: 502,
+            message: 'YouTube blocked audio extraction from this server. Configure fresh YouTube cookies on the backend, then retry, or upload the audio file instead.',
+        });
+        expect(mockSpawn).toHaveBeenCalledTimes(2);
+        warnSpy.mockRestore();
+        errSpy.mockRestore();
+    });
 });

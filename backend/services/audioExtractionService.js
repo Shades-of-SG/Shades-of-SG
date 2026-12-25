@@ -1,3 +1,4 @@
+const crypto = require('crypto');
 const fs = require('fs/promises');
 const fsSync = require('fs');
 const os = require('os');
@@ -13,8 +14,20 @@ const MAX_YOUTUBE_AUDIO_BYTES = 24 * 1024 * 1024;
 const RENDER_COOKIE_PATH = '/etc/secrets/cookies.txt';
 const LOCAL_COOKIE_PATH = path.resolve(process.cwd(), 'cookies.txt');
 const TEMP_COOKIE_PATH = path.join(os.tmpdir(), 'cookies.txt');
+const AUTH_COOKIE_NAMES = new Set([
+    'LOGIN_INFO',
+    'SAPISID',
+    '__Secure-3PSID',
+    '__Secure-1PSID',
+    'SID',
+    'HSID',
+    'SSID',
+    'APISID',
+]);
+const DEFAULT_FALLBACK_CLIENTS = 'android_vr,tv';
 
 let pendingDownloadPromise = null;
+let lastSeededCookieKey = null;
 
 function createHttpError(message, status, code) {
     const error = new Error(message);
@@ -149,47 +162,95 @@ function normalizeCookieText(rawText) {
         .replace(/\r/g, '\n');
 }
 
-function hasConfiguredCookies() {
-    if ([RENDER_COOKIE_PATH, LOCAL_COOKIE_PATH].some((candidate) => fsSync.existsSync(candidate))) {
-        return true;
+function inspectConfiguredCookies() {
+    const cookiePath = [RENDER_COOKIE_PATH, LOCAL_COOKIE_PATH]
+        .find((candidate) => fsSync.existsSync(candidate));
+
+    let source = null;
+    let rawText = '';
+
+    if (cookiePath) {
+        source = cookiePath === RENDER_COOKIE_PATH ? 'render-secret-file' : 'local-file';
+        rawText = normalizeCookieText(fsSync.readFileSync(cookiePath, 'utf8'));
+    } else {
+        const encodedCookies = process.env.YOUTUBE_COOKIES_BASE64?.trim();
+        if (encodedCookies) {
+            source = 'env-base64';
+            rawText = normalizeCookieText(Buffer.from(encodedCookies, 'base64').toString('utf8'));
+        }
     }
-    return Boolean(process.env.YOUTUBE_COOKIES_BASE64?.trim());
+
+    if (!rawText.trim()) {
+        return {
+            source: null,
+            rawText: '',
+            cookieCount: 0,
+            hasYoutubeAuthCookies: false,
+        };
+    }
+
+    let cookieCount = 0;
+    let hasYoutubeAuthCookies = false;
+
+    for (const line of rawText.split('\n')) {
+        const trimmed = line.trim();
+        if (!trimmed) continue;
+        if (trimmed.startsWith('#') && !trimmed.startsWith('#HttpOnly_')) continue;
+        const fields = trimmed.split('\t');
+        if (fields.length >= 7) {
+            cookieCount += 1;
+            if (AUTH_COOKIE_NAMES.has(fields[5])) {
+                hasYoutubeAuthCookies = true;
+            }
+        }
+    }
+
+    return {
+        source,
+        rawText,
+        cookieCount,
+        hasYoutubeAuthCookies,
+    };
+}
+
+function hasConfiguredCookies() {
+    return Boolean(inspectConfiguredCookies().source);
 }
 
 function getAudioExtractionConfigStatus() {
+    const cookieInfo = inspectConfiguredCookies();
     return {
         binaryReady: Boolean(process.env.YT_DLP_PATH?.trim() || fsSync.existsSync(getManagedYtDlpPath())),
-        cookiesConfigured: hasConfiguredCookies(),
+        cookiesConfigured: Boolean(cookieInfo.source),
+        cookieSource: cookieInfo.source,
+        cookieCount: cookieInfo.cookieCount,
+        hasYoutubeAuthCookies: cookieInfo.hasYoutubeAuthCookies,
         jsRuntime: 'node',
         maxDurationSecs: getMaxYoutubeDurationSecs(),
         maxFileSizeMb: MAX_YOUTUBE_AUDIO_BYTES / (1024 * 1024),
+        proxyConfigured: Boolean(process.env.YT_DLP_PROXY?.trim()),
         tool: resolveYtDlpCommand(),
     };
 }
 
 function getCookieArgs() {
-    const cookiePath = [RENDER_COOKIE_PATH, LOCAL_COOKIE_PATH]
-        .find((candidate) => fsSync.existsSync(candidate));
+    const cookieInfo = inspectConfiguredCookies();
+    if (!cookieInfo.source) return [];
 
-    if (cookiePath) {
-        const cookieContents = normalizeCookieText(fsSync.readFileSync(cookiePath, 'utf8'));
-        if (!cookieContents.trim()) return [];
-        fsSync.writeFileSync(TEMP_COOKIE_PATH, cookieContents, { encoding: 'utf8', mode: 0o600 });
-        return ['--cookies', TEMP_COOKIE_PATH];
+    const hash = crypto.createHash('sha256').update(cookieInfo.rawText).digest('hex');
+    const cookieKey = `${cookieInfo.source}:${hash}`;
+
+    if (!fsSync.existsSync(TEMP_COOKIE_PATH) || cookieKey !== lastSeededCookieKey) {
+        fsSync.writeFileSync(TEMP_COOKIE_PATH, cookieInfo.rawText, { encoding: 'utf8', mode: 0o600 });
+        lastSeededCookieKey = cookieKey;
     }
 
-    const encodedCookies = process.env.YOUTUBE_COOKIES_BASE64?.trim();
-    if (!encodedCookies) return [];
-
-    const cookieContents = normalizeCookieText(Buffer.from(encodedCookies, 'base64').toString('utf8'));
-    if (!cookieContents.trim()) return [];
-
-    fsSync.writeFileSync(TEMP_COOKIE_PATH, cookieContents, { encoding: 'utf8', mode: 0o600 });
     return ['--cookies', TEMP_COOKIE_PATH];
 }
 
 function getCommonYtDlpArgs() {
     const remoteComponent = process.env.YT_DLP_REMOTE_COMPONENT?.trim() || 'ejs:github';
+    const proxy = process.env.YT_DLP_PROXY?.trim();
 
     return [
         '--no-playlist',
@@ -197,13 +258,22 @@ function getCommonYtDlpArgs() {
         'node',
         '--remote-components',
         remoteComponent,
+        ...(proxy ? ['--proxy', proxy] : []),
     ];
 }
 
+function redactUrlCredentials(text) {
+    return String(text || '').replace(/(https?:\/\/)[^@\s'"]+@/gi, '$1<redacted>@');
+}
+
 function sanitizeStderrLine(line) {
-    return String(line || '')
+    return redactUrlCredentials(line)
         .replace(/(?:\/etc\/secrets\/|\/tmp\/|\/var\/[^\s'"]*|\/opt\/[^\s'"]*|[A-Za-z]:\\)[^\s'"]*/g, '<path>')
         .slice(0, 260);
+}
+
+function isBotOrCookieFailure(err) {
+    return Boolean(err?.isYouTubeBotOrCookieError);
 }
 
 function createYtDlpFailure(stderr, fallbackMessage) {
@@ -214,22 +284,26 @@ function createYtDlpFailure(stderr, fallbackMessage) {
         .filter((line) => /^(ERROR:|OSError:|PermissionError:|yt-dlp: error:)/i.test(line));
     const errorText = errorLines.join(' ') || details;
     let message = fallbackMessage;
+    let isYouTubeBotOrCookieError = false;
 
     if (/sign in to confirm you.re not a bot|cookies-from-browser|cookies for the authentication/i.test(errorText)) {
         message = 'YouTube blocked audio extraction from this server. Configure fresh YouTube cookies on the backend, then retry, or upload the audio file instead.';
+        isYouTubeBotOrCookieError = true;
     } else if (/no supported javascript runtime|js-runtimes/i.test(errorText)) {
         message = 'YouTube audio extraction is missing its JavaScript runtime. Check the backend yt-dlp deployment configuration, then retry.';
     } else if (/read-only file system|EROFS/i.test(errorText)) {
         message = 'YouTube audio extraction hit a read-only filesystem error while updating session files. Redeploy the backend and retry.';
     } else if (/cookies.*(expired|invalid|no longer valid|could not load|parse)|invalid cookie|login_required|page needs to be reloaded/i.test(errorText)) {
         message = 'The configured YouTube session has expired or is invalid. Refresh the backend YouTube cookies, then retry.';
+        isYouTubeBotOrCookieError = true;
     } else if (errorLines.length > 0) {
         message = `YouTube audio extraction failed: ${sanitizeStderrLine(errorLines[errorLines.length - 1])}`;
     }
 
-    if (details) console.error(`[yt-dlp] ${details}`);
+    if (details) console.error(`[yt-dlp] ${redactUrlCredentials(details)}`);
     const extractionError = new Error(message);
     extractionError.status = 502;
+    extractionError.isYouTubeBotOrCookieError = isYouTubeBotOrCookieError;
     return extractionError;
 }
 
@@ -328,20 +402,44 @@ async function extractAudioFromYouTube(youtubeUrl) {
     };
     let ytDlpOutput = { stdout: '', stderr: '' };
 
+    const downloadArgs = [
+        '--no-progress',
+        '--write-info-json',
+        '--match-filters',
+        matchFilter,
+        '--max-filesize',
+        `${MAX_YOUTUBE_AUDIO_BYTES}`,
+        '-f',
+        'bestaudio[ext=m4a]/bestaudio[ext=webm]/bestaudio/best',
+        '-o',
+        outputTemplate,
+        cleanUrl,
+    ];
+
     try {
-        ytDlpOutput = await runYtDlpWithOutput([
-            '--no-progress',
-            '--write-info-json',
-            '--match-filters',
-            matchFilter,
-            '--max-filesize',
-            `${MAX_YOUTUBE_AUDIO_BYTES}`,
-            '-f',
-            'bestaudio[ext=m4a]/bestaudio[ext=webm]/bestaudio/best',
-            '-o',
-            outputTemplate,
-            cleanUrl,
-        ]);
+        const hadCookies = hasConfiguredCookies();
+        try {
+            ytDlpOutput = await runYtDlpWithOutput(downloadArgs);
+        } catch (primaryError) {
+            const allowFallback = process.env.YT_DLP_DISABLE_CLIENT_FALLBACK !== '1';
+            if (!isBotOrCookieFailure(primaryError) || !allowFallback) {
+                throw primaryError;
+            }
+            const fallbackClients = process.env.YT_DLP_FALLBACK_CLIENTS?.trim() || DEFAULT_FALLBACK_CLIENTS;
+            console.warn(
+                `[yt-dlp] Primary extraction failed with bot/cookie error${hadCookies ? ' (cookies configured)' : ''}; retrying once without cookies using player_client=${fallbackClients}...`
+            );
+            await cleanupJobArtifacts(jobId);
+            try {
+                ytDlpOutput = await runYtDlpWithOutput(downloadArgs, {
+                    omitCookies: true,
+                    extraArgs: ['--extractor-args', `youtube:player_client=${fallbackClients}`],
+                });
+            } catch (fallbackError) {
+                console.error(`[yt-dlp] Cookieless fallback client retry failed: ${fallbackError.message}`);
+                throw primaryError;
+            }
+        }
 
         try {
             const rawInfo = await fs.readFile(infoJsonPath, 'utf8');
@@ -512,12 +610,14 @@ function getYoutubeVideoId(youtubeUrl) {
     }
 }
 
-function runYtDlpWithOutput(args) {
+function runYtDlpWithOutput(args, options = {}) {
+    const { omitCookies = false, extraArgs = [] } = options;
     return new Promise((resolve, reject) => {
         const attempt = (command, hasRetried = false) => {
             const child = spawn(command, [
                 ...getCommonYtDlpArgs(),
-                ...getCookieArgs(),
+                ...(omitCookies ? [] : getCookieArgs()),
+                ...extraArgs,
                 ...args,
             ], {
                 windowsHide: true,
@@ -592,6 +692,16 @@ async function findExtractedFile(jobId) {
 function getMimeType(filePath) {
     const extension = path.extname(filePath).slice(1).toLowerCase();
     return MIME_TYPES_BY_EXTENSION[extension] || 'audio/mpeg';
+}
+
+async function cleanupJobArtifacts(jobId) {
+    try {
+        const files = await fs.readdir(TEMP_DIR);
+        const targets = files.filter((name) => name.startsWith(`${jobId}.`));
+        await Promise.all(targets.map((name) => removeFileQuietly(path.join(TEMP_DIR, name))));
+    } catch {
+        // Temp directory may not exist yet or may be unreadable
+    }
 }
 
 async function removeFileQuietly(filePath) {

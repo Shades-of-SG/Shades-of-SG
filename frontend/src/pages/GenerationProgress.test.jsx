@@ -440,4 +440,110 @@ describe('GenerationProgress SceneBlockEditor', () => {
     expect(screen.getAllByText('Instrumental Outro').length).toBeGreaterThanOrEqual(3)
     expect(screen.queryByText(/Singapore urban landscape/i)).not.toBeInTheDocument()
   })
+
+  it('offers Upload Audio & Resume on a failed job missing audio, uploads audio, retries, and transitions out of FAILED', async () => {
+    let audioUploaded = false
+    let retried = false
+
+    const mockFailedJob = {
+      id: 'job-yt-fail',
+      songId: 'song-yt-fail',
+      status: 'FAILED',
+      errorMessage: 'YouTube blocked audio extraction from this server. Configure fresh YouTube cookies on the backend, then retry, or upload the audio file instead.',
+      song: {
+        id: 'song-yt-fail',
+        title: 'Bad Apple',
+        artist: 'Touhou, Cristina Vee',
+        audioUrl: null,
+        videoUrl: null,
+        transcriptionSegments: null,
+        sceneSegments: [],
+      },
+    }
+
+    vi.stubGlobal('fetch', vi.fn(async (url, options = {}) => {
+      const target = String(url)
+      if (target.includes('/songs/song-yt-fail/audio') && options.method === 'POST') {
+        audioUploaded = true
+        return jsonResponse({
+          song: {
+            ...mockFailedJob.song,
+            audioUrl: 'https://res.cloudinary.com/demo/video/upload/bad-apple.mp4',
+            audioFileName: 'bad-apple.m4a',
+            durationSecs: 220,
+          },
+        })
+      }
+      if (target.includes('/generation/retry/job-yt-fail') && options.method === 'POST') {
+        retried = true
+        return jsonResponse({ success: true, message: 'Pipeline resumed.', data: { ...mockFailedJob, status: 'PROCESSING', errorMessage: null } })
+      }
+      if (target.includes('/generation/job-yt-fail/status')) {
+        return jsonResponse({
+          success: true,
+          data: retried
+            ? { ...mockFailedJob, status: 'PROCESSING', errorMessage: null, song: { ...mockFailedJob.song, audioUrl: 'https://res.cloudinary.com/demo/video/upload/bad-apple.mp4' } }
+            : mockFailedJob,
+        })
+      }
+      return jsonResponse({ success: true, data: mockFailedJob })
+    }))
+
+    render(
+      <MemoryRouter initialEntries={['/creator/generation/job-yt-fail']}>
+        <AuthProvider>
+          <Routes>
+            <Route element={<GenerationProgress />} path="/creator/generation/:id" />
+          </Routes>
+        </AuthProvider>
+      </MemoryRouter>
+    )
+
+    expect(await screen.findByRole('button', { name: /Upload Audio & Resume/i })).toBeInTheDocument()
+
+    const fileInput = screen.getByLabelText('Upload audio file to resume generation')
+    const file = new File(['fake-audio'], 'bad-apple.m4a', { type: 'audio/m4a' })
+    fireEvent.change(fileInput, { target: { files: [file] } })
+
+    await waitFor(() => {
+      expect(audioUploaded).toBe(true)
+      expect(retried).toBe(true)
+    })
+
+    expect(await screen.findByText('Video is currently processing...')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Upload Audio & Resume/i })).not.toBeInTheDocument()
+  })
+
+  it('hides Upload Audio & Resume when a failed job already has audioUrl', async () => {
+    const mockFailedWithAudio = {
+      id: 'job-fail-audio',
+      songId: 'song-fail-audio',
+      status: 'FAILED',
+      errorMessage: 'Whisper transcription failed.',
+      song: {
+        id: 'song-fail-audio',
+        title: 'Bad Apple',
+        artist: 'Touhou, Cristina Vee',
+        audioUrl: 'https://res.cloudinary.com/demo/video/upload/bad-apple.mp4',
+        videoUrl: null,
+        transcriptionSegments: null,
+        sceneSegments: [],
+      },
+    }
+
+    vi.stubGlobal('fetch', vi.fn(async () => jsonResponse({ success: true, data: mockFailedWithAudio })))
+
+    render(
+      <MemoryRouter initialEntries={['/creator/generation/job-fail-audio']}>
+        <AuthProvider>
+          <Routes>
+            <Route element={<GenerationProgress />} path="/creator/generation/:id" />
+          </Routes>
+        </AuthProvider>
+      </MemoryRouter>
+    )
+
+    expect(await screen.findByRole('button', { name: /Retry \/ Resume Generation/i })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Upload Audio & Resume/i })).not.toBeInTheDocument()
+  })
 })

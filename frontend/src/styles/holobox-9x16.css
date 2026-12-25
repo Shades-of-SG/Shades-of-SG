@@ -2305,17 +2305,62 @@
   background: #8b5cf6;
 }
 
+.gp-failed-box__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+}
+
 .gp-retry-btn,
 .gp-error-btn {
+  align-items: center;
   background: #dc2626;
   border: 1px solid rgba(252, 165, 165, 0.4);
   border-radius: 12px;
   color: #ffffff;
   cursor: pointer;
+  display: inline-flex;
   font: inherit;
   font-weight: 700;
+  gap: 0.5rem;
+  justify-content: center;
   min-height: 48px;
   padding: 0.65rem 1.15rem;
+}
+
+.gp-upload-resume-btn {
+  align-items: center;
+  background: rgba(124, 58, 237, 0.16);
+  border: 1px solid rgba(196, 181, 253, 0.4);
+  border-radius: 12px;
+  color: #f5f3ff;
+  cursor: pointer;
+  display: inline-flex;
+  font: inherit;
+  font-weight: 700;
+  gap: 0.5rem;
+  justify-content: center;
+  min-height: 48px;
+  padding: 0.65rem 1.15rem;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+.gp-upload-resume-btn:hover:not(:disabled) {
+  background: rgba(124, 58, 237, 0.28);
+  border-color: rgba(196, 181, 253, 0.65);
+}
+
+.gp-retry-btn:disabled,
+.gp-upload-resume-btn:disabled {
+  cursor: not-allowed;
+  opacity: 0.65;
+}
+
+.gp-failed-box__upload-error {
+  color: #fca5a5;
+  font-size: 0.875rem;
+  font-weight: 500;
+  margin: 0;
 }
 
 .gp-phases-stack {
@@ -5839,6 +5884,7 @@
   .gp-gap-banner__btn,
   .gp-add-scene-btn,
   .gp-retry-btn,
+  .gp-upload-resume-btn,
   .gp-completed-cta {
     min-height: max(56px, 3.5rem);
   }
