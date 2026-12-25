@@ -990,6 +990,93 @@ a.rw-discussion-author:hover strong { color: #7040db; text-decoration: underline
   gap: 10px;
 }
 
+.studio-kinetic-section {
+  border-top: 1px solid rgba(148, 163, 184, 0.16);
+  display: grid;
+  gap: 12px;
+  padding-top: 18px;
+}
+
+.studio-kinetic-section__header {
+  align-items: flex-start;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  justify-content: space-between;
+}
+
+.studio-kinetic-section__header h3 {
+  color: var(--text);
+  font-size: 1rem;
+  margin: 0 0 4px;
+}
+
+.studio-kinetic-section__header p {
+  color: var(--muted);
+  font-size: 0.82rem;
+  margin: 0;
+}
+
+.studio-kinetic-vibes {
+  display: grid;
+  gap: 10px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.studio-kinetic-vibes > button {
+  background: rgba(5, 10, 38, 0.55);
+  border: 1px solid rgba(148, 163, 184, 0.16);
+  border-radius: 8px;
+  color: var(--text);
+  cursor: pointer;
+  display: grid;
+  gap: 4px;
+  justify-items: start;
+  padding: 12px;
+  text-align: left;
+  transition: background-color 150ms ease, border-color 150ms ease;
+}
+
+.studio-kinetic-vibes > button strong {
+  font-size: 0.88rem;
+}
+
+.studio-kinetic-vibes > button span {
+  color: var(--muted);
+  font-size: 0.76rem;
+  line-height: 1.35;
+}
+
+.studio-kinetic-vibes > button.is-selected {
+  background: rgba(124, 58, 237, 0.22);
+  border-color: rgba(196, 181, 253, 0.6);
+  box-shadow: inset 0 0 0 1px rgba(196, 181, 253, 0.16);
+}
+
+.studio-kinetic-vibes > button:focus-visible {
+  outline: 3px solid rgba(216, 180, 254, 0.35);
+  outline-offset: 2px;
+}
+
+.studio-kinetic-vibes > button:disabled {
+  cursor: not-allowed;
+  opacity: 0.52;
+}
+
+.studio-kinetic-meta {
+  color: var(--muted);
+  display: flex;
+  flex-wrap: wrap;
+  font-size: 0.8rem;
+  gap: 8px 14px;
+  justify-content: space-between;
+}
+
+.studio-kinetic-stale {
+  color: #fde68a;
+  font-weight: 700;
+}
+
 .studio-beatmap-offset {
   background: rgba(5, 10, 38, 0.42);
   border: 1px solid rgba(148, 163, 184, 0.16);
@@ -1224,6 +1311,12 @@ a.rw-discussion-author:hover strong { color: #7040db; text-decoration: underline
 
 .studio-languages__grid .studio-option-chip:last-child {
   grid-column: 1 / 2;
+}
+
+.studio-languages__hint {
+  color: var(--muted);
+  font-size: 0.78rem;
+  line-height: 1.4;
 }
 
 .studio-other-language {
@@ -1531,6 +1624,13 @@ a.rw-discussion-author:hover strong { color: #7040db; text-decoration: underline
 .studio-media-upload__divider,
 .studio-media-upload__link-field span {
   color: var(--muted);
+}
+
+.studio-media-upload__hint {
+  color: var(--muted);
+  font-size: 0.78rem;
+  line-height: 1.4;
+  margin-top: 2px;
 }
 
 .studio-media-upload__choose {
@@ -3482,7 +3582,8 @@ a.rw-discussion-author:hover strong { color: #7040db; text-decoration: underline
   }
 
   .studio-beatmap-difficulties,
-  .studio-beatmap-detail {
+  .studio-beatmap-detail,
+  .studio-kinetic-vibes {
     grid-template-columns: 1fr;
   }
 
@@ -3625,8 +3726,9 @@ a.rw-discussion-author:hover strong { color: #7040db; text-decoration: underline
   object-fit: cover;
   pointer-events: none;
   position: fixed;
-  transform: translateZ(0);
+  transform: translate3d(var(--stage-shake-x, 0px), var(--stage-shake-y, 0px), 0) scale(var(--stage-scale, 1));
   width: 100%;
+  will-change: transform;
   z-index: 0;
 }
 
@@ -3636,6 +3738,14 @@ a.rw-discussion-author:hover strong { color: #7040db; text-decoration: underline
   pointer-events: none;
   position: fixed;
   z-index: 1;
+}
+
+.rhythm-page.lyric-fx-full .rhythm-video-overlay {
+  background: rgba(0, 0, 0, 0.48);
+}
+
+.rhythm-page.lyric-fx-subtle .rhythm-video-overlay {
+  background: rgba(0, 0, 0, 0.6);
 }
 
 .rhythm-page.video-fallback .rhythm-video-overlay {
@@ -3649,7 +3759,7 @@ a.rw-discussion-author:hover strong { color: #7040db; text-decoration: underline
   max-width: none;
   padding: 0 28px;
   position: relative;
-  z-index: 2;
+  z-index: 3;
 }
 
 .eyebrow,
@@ -3824,7 +3934,7 @@ h1 {
   pointer-events: none;
   position: absolute;
   text-shadow: 0 10px 24px rgba(0, 0, 0, 0.48);
-  top: 44%;
+  top: 66%;
   transform: translate(-50%, -50%);
   z-index: 2;
 }
@@ -4066,6 +4176,10 @@ h1 {
   gap: 4px;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   padding: 4px;
+}
+
+.lyric-fx-options {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
 }
 
 .background-options button {

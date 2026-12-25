@@ -134,12 +134,69 @@ function getPacingConfig(input) {
   return SCENE_PACING_MODES.find((mode) => mode.key === key) || SCENE_PACING_MODES[1]
 }
 
+const VIDEO_ASPECT_RATIOS = Object.freeze({
+  '1:1': Object.freeze({
+    key: '1:1',
+    label: 'Holobox Stage (1:1)',
+    imageSize: '1024x1024',
+    imageWidth: 1024,
+    imageHeight: 1024,
+    videoWidth: 720,
+    videoHeight: 720,
+    framingGuidance:
+      'Square 1:1 composition tailored for the top-60% Holobox stage (1080x1152 / 15:16): keep the hero subject and key focal lighting centered cleanly with balanced headroom and breathing room around all four edges.',
+  }),
+  '16:9': Object.freeze({
+    key: '16:9',
+    label: 'Widescreen (16:9)',
+    imageSize: '1792x1024',
+    imageWidth: 1792,
+    imageHeight: 1024,
+    videoWidth: 960,
+    videoHeight: 540,
+    framingGuidance:
+      'Widescreen 16:9 cinematic composition: use sweeping horizontal depth with clear central focal balance.',
+  }),
+  '9:16': Object.freeze({
+    key: '9:16',
+    label: 'Vertical (9:16)',
+    imageSize: '1024x1792',
+    imageWidth: 1024,
+    imageHeight: 1792,
+    videoWidth: 540,
+    videoHeight: 960,
+    framingGuidance:
+      'Full vertical 9:16 portrait composition: stack strong vertical depth and keep focal subjects centered in the middle third.',
+  }),
+})
+
+const DEFAULT_ASPECT_RATIO_KEY = '16:9'
+
+function normalizeVideoAspectRatio(input, fallback = DEFAULT_ASPECT_RATIO_KEY) {
+  if (input === null || input === undefined) return fallback
+  const trimmed = String(input).trim().toLowerCase()
+  if (!trimmed) return fallback
+  if (trimmed === '1:1' || trimmed === '1x1' || trimmed === 'square' || trimmed === 'holobox') return '1:1'
+  if (trimmed === '16:9' || trimmed === '16x9' || trimmed === 'widescreen' || trimmed === 'landscape') return '16:9'
+  if (trimmed === '9:16' || trimmed === '9x16' || trimmed === 'vertical' || trimmed === 'portrait') return '9:16'
+  return fallback
+}
+
+function getAspectRatioConfig(input) {
+  const key = normalizeVideoAspectRatio(input, DEFAULT_ASPECT_RATIO_KEY)
+  return VIDEO_ASPECT_RATIOS[key] || VIDEO_ASPECT_RATIOS[DEFAULT_ASPECT_RATIO_KEY]
+}
+
 module.exports = {
   VISUAL_STYLES,
   SCENE_PACING_MODES,
+  VIDEO_ASPECT_RATIOS,
   DEFAULT_PACING_KEY,
+  DEFAULT_ASPECT_RATIO_KEY,
   resolveVisualStyle,
   isHeritageTheme,
   normalizeScenePacing,
   getPacingConfig,
+  normalizeVideoAspectRatio,
+  getAspectRatioConfig,
 }

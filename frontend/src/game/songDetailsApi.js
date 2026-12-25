@@ -33,5 +33,9 @@ export async function fetchSongDetails(songId, { preview = false, signal, token 
       '',
     title: song.title || 'Untitled song',
     videoUrl: song.video_url || song.videoUrl || '',
+    transcriptionSegments: Array.isArray(song.transcriptionSegments)
+      ? song.transcriptionSegments
+      : (Array.isArray(song.transcription_segments) ? song.transcription_segments : []),
+    rhythmKineticLyrics: song.rhythmKineticLyrics || song.rhythm_kinetic_lyrics || null,
   }
 }

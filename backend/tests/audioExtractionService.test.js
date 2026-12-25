@@ -8,14 +8,19 @@ const os = require('os');
 const path = require('path');
 
 const {
+    DEFAULT_MAX_YOUTUBE_DURATION_SECS,
+    buildYoutubeMatchFilter,
     createYtDlpFailure,
     extractAudioFromYouTube,
     findExtractedFile,
+    getAudioExtractionConfigStatus,
     getCookieArgs,
+    getMaxYoutubeDurationSecs,
     getYouTubeMetadata,
     getYoutubeVideoId,
     resolveYtDlpCommand,
     runYtDlp,
+    validateYoutubeUrl,
 } = require('../services/audioExtractionService');
 const { ensureYtDlpBinary, getManagedYtDlpPath, getReleaseAssetName } = require('../scripts/ensureYtDlp');
 
@@ -200,7 +205,16 @@ describe('YouTube extraction configuration', () => {
             const result = await extractAudioFromYouTube(youtubeUrl);
             try {
                 expect(mockSpawn).toHaveBeenCalledTimes(1);
-                expect(mockSpawn.mock.calls[0][1]).toContain('--write-info-json');
+                const spawnArgs = mockSpawn.mock.calls[0][1];
+                expect(spawnArgs).toContain('--write-info-json');
+                const filterIdx = spawnArgs.indexOf('--match-filters');
+                expect(filterIdx).toBeGreaterThan(-1);
+                expect(spawnArgs[filterIdx + 1]).toBe(buildYoutubeMatchFilter(480));
+                expect(spawnArgs[filterIdx + 1]).toContain('!is_live');
+                expect(spawnArgs[filterIdx + 1]).toContain('live_status!=?is_live');
+                expect(spawnArgs[filterIdx + 1]).toContain('live_status!=?is_upcoming');
+                expect(spawnArgs[filterIdx + 1]).toContain('duration>0');
+                expect(spawnArgs[filterIdx + 1]).toContain('duration<=480');
                 expect(result.fileName).toMatch(/\.m4a$/);
                 expect(result.durationSecs).toBe(271);
                 expect(result.title).toBe('Clarity');
@@ -213,5 +227,224 @@ describe('YouTube extraction configuration', () => {
                 mockSpawn.mockReset();
             }
         }
+    });
+
+    test('resolves max duration secs from env with safe fallback and exposes it in config status', () => {
+        delete process.env.MAX_YOUTUBE_DURATION_SECS;
+        expect(DEFAULT_MAX_YOUTUBE_DURATION_SECS).toBe(480);
+        expect(getMaxYoutubeDurationSecs()).toBe(480);
+        expect(getAudioExtractionConfigStatus().maxDurationSecs).toBe(480);
+
+        process.env.MAX_YOUTUBE_DURATION_SECS = '600';
+        expect(getMaxYoutubeDurationSecs()).toBe(600);
+        expect(getAudioExtractionConfigStatus().maxDurationSecs).toBe(600);
+
+        for (const invalid of ['abc', '-5', '0']) {
+            process.env.MAX_YOUTUBE_DURATION_SECS = invalid;
+            expect(getMaxYoutubeDurationSecs()).toBe(480);
+        }
+    });
+
+    test('rejects playlist-only URLs while allowing single videos with a list query param', () => {
+        expect(() => validateYoutubeUrl('https://www.youtube.com/playlist?list=PL123456')).toThrow(/playlists are not supported/i);
+        try {
+            validateYoutubeUrl('https://www.youtube.com/playlist?list=PL123456');
+        } catch (err) {
+            expect(err.status).toBe(400);
+            expect(err.statusCode).toBe(400);
+        }
+
+        expect(() => validateYoutubeUrl('https://www.youtube.com/watch?v=IcrbM1l_BoI&list=PL123')).not.toThrow();
+    });
+
+    test('allows short completed live performance VODs (was_live) in a single pass', async () => {
+        const child = mockProcess();
+        mockSpawn.mockImplementationOnce((_cmd, args) => {
+            const outputTemplate = args[args.indexOf('-o') + 1];
+            const infoPath = outputTemplate.replace('.%(ext)s', '.info.json');
+            const audioPath = outputTemplate.replace('.%(ext)s', '.m4a');
+            fs.writeFileSync(infoPath, JSON.stringify({
+                id: 'IcrbM1l_BoI',
+                title: 'Live Acoustic Set',
+                duration: 240,
+                is_live: false,
+                live_status: 'was_live',
+            }));
+            fs.writeFileSync(audioPath, Buffer.from('fake-audio-bytes'));
+            process.nextTick(() => child.emit('close', 0));
+            return child;
+        });
+
+        const result = await extractAudioFromYouTube('https://www.youtube.com/watch?v=IcrbM1l_BoI');
+        try {
+            expect(mockSpawn).toHaveBeenCalledTimes(1);
+            expect(result.durationSecs).toBe(240);
+            expect(result.title).toBe('Live Acoustic Set');
+        } finally {
+            await result.cleanup();
+        }
+    });
+
+    test('rejects over-limit videos skipped by match-filters with formatted duration and no audio file', async () => {
+        const firstChild = new EventEmitter();
+        firstChild.stdout = new EventEmitter();
+        firstChild.stderr = new EventEmitter();
+
+        const inspectChild = new EventEmitter();
+        inspectChild.stdout = new EventEmitter();
+        inspectChild.stderr = new EventEmitter();
+
+        mockSpawn
+            .mockImplementationOnce(() => {
+                process.nextTick(() => {
+                    firstChild.stdout.emit('data', Buffer.from('[download] Two Hour Mix does not pass filter (!is_live & duration<=480), skipping ..\n'));
+                    firstChild.emit('close', 0);
+                });
+                return firstChild;
+            })
+            .mockImplementationOnce(() => {
+                process.nextTick(() => {
+                    inspectChild.stdout.emit('data', Buffer.from(JSON.stringify({
+                        id: 'IcrbM1l_BoI',
+                        title: 'Two Hour Mix',
+                        duration: 7200,
+                        is_live: false,
+                        live_status: 'not_live',
+                    })));
+                    inspectChild.emit('close', 0);
+                });
+                return inspectChild;
+            });
+
+        await expect(extractAudioFromYouTube('https://www.youtube.com/watch?v=IcrbM1l_BoI')).rejects.toMatchObject({
+            code: 'YOUTUBE_DURATION_EXCEEDED',
+            status: 400,
+            statusCode: 400,
+            message: expect.stringMatching(/2:00:00.*8-minute limit/i),
+        });
+        expect(mockSpawn).toHaveBeenCalledTimes(2);
+    });
+
+    test('rejects active livestreams and upcoming premieres skipped by match-filters', async () => {
+        const cases = [
+            { id: 'IcrbM1l_BoI', title: 'Live Now', is_live: true, live_status: 'is_live', duration: null },
+            { id: 'IcrbM1l_BoI', title: 'Premiere Soon', is_live: false, live_status: 'is_upcoming', duration: 240 },
+        ];
+
+        for (const payload of cases) {
+            const firstChild = new EventEmitter();
+            firstChild.stdout = new EventEmitter();
+            firstChild.stderr = new EventEmitter();
+
+            const inspectChild = new EventEmitter();
+            inspectChild.stdout = new EventEmitter();
+            inspectChild.stderr = new EventEmitter();
+
+            mockSpawn
+                .mockImplementationOnce(() => {
+                    process.nextTick(() => {
+                        firstChild.stdout.emit('data', Buffer.from('[download] Video does not pass filter, skipping ..\n'));
+                        firstChild.emit('close', 0);
+                    });
+                    return firstChild;
+                })
+                .mockImplementationOnce(() => {
+                    process.nextTick(() => {
+                        inspectChild.stdout.emit('data', Buffer.from(JSON.stringify(payload)));
+                        inspectChild.emit('close', 0);
+                    });
+                    return inspectChild;
+                });
+
+            await expect(extractAudioFromYouTube('https://www.youtube.com/watch?v=IcrbM1l_BoI')).rejects.toMatchObject({
+                code: 'YOUTUBE_LIVE_UNSUPPORTED',
+                status: 400,
+                statusCode: 400,
+                message: expect.stringMatching(/livestreams and upcoming premieres are not supported/i),
+            });
+            mockSpawn.mockReset();
+        }
+    });
+
+    test('falls back to a clean 400 error when match-filters rejects and metadata inspection fails', async () => {
+        const firstChild = new EventEmitter();
+        firstChild.stdout = new EventEmitter();
+        firstChild.stderr = new EventEmitter();
+
+        const inspectChild = new EventEmitter();
+        inspectChild.stdout = new EventEmitter();
+        inspectChild.stderr = new EventEmitter();
+
+        const errSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+
+        mockSpawn
+            .mockImplementationOnce(() => {
+                process.nextTick(() => {
+                    firstChild.stdout.emit('data', Buffer.from('[download] Video does not pass filter, skipping ..\n'));
+                    firstChild.emit('close', 0);
+                });
+                return firstChild;
+            })
+            .mockImplementationOnce(() => {
+                process.nextTick(() => {
+                    inspectChild.stderr.emit('data', Buffer.from('ERROR: unable to inspect'));
+                    inspectChild.emit('close', 1);
+                });
+                return inspectChild;
+            });
+
+        await expect(extractAudioFromYouTube('https://www.youtube.com/watch?v=IcrbM1l_BoI')).rejects.toMatchObject({
+            code: 'YOUTUBE_FILTER_REJECTED',
+            status: 400,
+            statusCode: 400,
+            message: expect.stringMatching(/standard \(non-live\) YouTube videos up to 8 minutes/i),
+        });
+        errSpy.mockRestore();
+    });
+
+    test('cleans up extracted audio file and throws 400 if info.json reports over-limit duration or live status', async () => {
+        const cases = [
+            { id: 'IcrbM1l_BoI', title: 'Too Long', duration: 600, is_live: false, live_status: 'not_live' },
+            { id: 'IcrbM1l_BoI', title: 'Live Stream', duration: 120, is_live: true, live_status: 'is_live' },
+        ];
+
+        for (const info of cases) {
+            let writtenAudioPath = null;
+            const child = mockProcess();
+            mockSpawn.mockImplementationOnce((_cmd, args) => {
+                const outputTemplate = args[args.indexOf('-o') + 1];
+                const infoPath = outputTemplate.replace('.%(ext)s', '.info.json');
+                writtenAudioPath = outputTemplate.replace('.%(ext)s', '.m4a');
+                fs.writeFileSync(infoPath, JSON.stringify(info));
+                fs.writeFileSync(writtenAudioPath, Buffer.from('fake-audio-bytes'));
+                process.nextTick(() => child.emit('close', 0));
+                return child;
+            });
+
+            await expect(extractAudioFromYouTube('https://www.youtube.com/watch?v=IcrbM1l_BoI')).rejects.toMatchObject({
+                status: 400,
+                statusCode: 400,
+            });
+            expect(writtenAudioPath).toBeTruthy();
+            expect(fs.existsSync(writtenAudioPath)).toBe(false);
+            mockSpawn.mockReset();
+        }
+    });
+
+    test('throws 413 when yt-dlp skips download due to max-filesize', async () => {
+        const child = mockProcess();
+        mockSpawn.mockImplementationOnce(() => {
+            process.nextTick(() => {
+                child.stdout.emit('data', Buffer.from('[download] File is larger than max-filesize (25165824 bytes). Aborting.\n'));
+                child.emit('close', 0);
+            });
+            return child;
+        });
+
+        await expect(extractAudioFromYouTube('https://www.youtube.com/watch?v=IcrbM1l_BoI')).rejects.toMatchObject({
+            status: 413,
+            statusCode: 413,
+            message: 'Extracted YouTube audio is too large for AI transcription.',
+        });
     });
 });

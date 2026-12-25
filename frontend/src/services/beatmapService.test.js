@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { generateBeatmap, getBeatmap } from './beatmapService'
+import { generateAllBeatmaps, generateBeatmap, generateKineticLyrics, getBeatmap, getBeatmapOverview } from './beatmapService'
 
 const storedBeatmap = { beatmap: { difficulty: 'MEDIUM', durationMs: 10000, generationSource: 'AI', notes: [{ id: 'tap', lane: 0, startMs: 1000, type: 'tap' }] } }
 
@@ -29,5 +29,26 @@ describe('beatmap service boundaries', () => {
     vi.stubGlobal('fetch', fetchMock)
     await getBeatmap('song-1', 'medium', { preview: true, token: 'creator-token' })
     expect(fetchMock).toHaveBeenCalledWith(expect.stringMatching(/\/medium\/preview$/), expect.objectContaining({ headers: { Authorization: 'Bearer creator-token' } }))
+  })
+
+  it('fetches beatmap overview with kinetic lyrics summary and posts kinetic generation vibe', async () => {
+    const fetchMock = vi.fn(async () => ({
+      json: async () => ({
+        beatmaps: [],
+        kineticLyrics: { vibe: 'hero_3d_edit', resolvedVibe: 'hero_3d_edit', source: 'AI', cueCount: 12, vfxCount: 4, isStale: false },
+      }),
+      ok: true,
+    }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    const overview = await getBeatmapOverview('song-1', { token: 'creator-token' })
+    expect(overview.kineticLyrics).toMatchObject({ vibe: 'hero_3d_edit', source: 'AI' })
+
+    await generateAllBeatmaps('song-1', 'creator-token', 'AI', { vibe: 'minimal_tiktok' })
+    expect(JSON.parse(fetchMock.mock.calls[1][1].body)).toEqual({ mode: 'AI', vibe: 'minimal_tiktok' })
+
+    await generateKineticLyrics('song-1', 'creator-token', 'nightcore_glow')
+    expect(fetchMock.mock.calls[2][0]).toMatch(/\/api\/songs\/song-1\/beatmaps\/kinetic-lyrics\/generate$/)
+    expect(JSON.parse(fetchMock.mock.calls[2][1].body)).toEqual({ vibe: 'nightcore_glow' })
   })
 })

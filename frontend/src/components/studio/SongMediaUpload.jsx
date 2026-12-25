@@ -54,6 +54,7 @@ export default function SongMediaUpload({ audioFileName, onAudioFileChange, onAu
         <label className="studio-field studio-media-upload__link-field">
           <span>Paste YouTube link here</span>
           <input onChange={(event) => onYoutubeLinkChange(event.target.value)} placeholder="Paste YouTube link here" value={youtubeLink} />
+          <small className="studio-media-upload__hint">Standard videos up to 8 minutes only. Livestreams, premieres, and playlists are not supported.</small>
         </label>
       </div>
     </section>

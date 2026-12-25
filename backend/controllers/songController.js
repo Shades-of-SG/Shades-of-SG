@@ -18,13 +18,14 @@ const {
 } = require('../services/demoScenarioService');
 const { isPlaceholderLyric, normalizeBlocks, propagateChorusBlocks } = require('../utils/sceneBlocks');
 const { paginated, parsePagination } = require('../utils/pagination');
+const { normalizeVideoAspectRatio } = require('../config/visualStyles');
 
 const SONG_STATUSES = new Set(['DRAFT', 'GENERATING', 'READY', 'PUBLISHED', 'ARCHIVED']);
 const ACTIVE_GENERATION_STATUSES = ['QUEUED', 'PROCESSING'];
 const EDITABLE_FIELDS = [
     'title', 'artist', 'description', 'theme', 'languages', 'otherLanguages', 'moodTags',
     'rawLyrics', 'coverImageUrl', 'coverImagePublicId', 'audioUrl', 'audioPublicId',
-    'sourceYoutubeUrl', 'videoUrl', 'videoPublicId', 'durationSecs', 'transcriptionSegments',
+    'sourceYoutubeUrl', 'videoUrl', 'videoPublicId', 'videoAspectRatio', 'durationSecs', 'transcriptionSegments',
 ];
 
 function normalizeArray(value) {
@@ -60,6 +61,15 @@ function buildSongValues(body, { partial = false } = {}) {
         const duration = Number(values.durationSecs);
         if (!Number.isInteger(duration) || duration < 0) return { error: 'durationSecs must be a non-negative integer.' };
         values.durationSecs = duration;
+    }
+    if (values.videoAspectRatio !== undefined) {
+        if (values.videoAspectRatio === null || String(values.videoAspectRatio).trim() === '') {
+            values.videoAspectRatio = null;
+        } else {
+            const normalizedRatio = normalizeVideoAspectRatio(values.videoAspectRatio, null);
+            if (!normalizedRatio) return { error: 'videoAspectRatio must be 1:1, 16:9, or 9:16.' };
+            values.videoAspectRatio = normalizedRatio;
+        }
     }
     return { values };
 }
@@ -441,6 +451,9 @@ async function createSong(req, res, next) {
             }
             if (Array.isArray(snapSong.moodTags) && snapSong.moodTags.length > 0 && (!parsed.values.moodTags || parsed.values.moodTags.length === 0)) {
                 parsed.values.moodTags = snapSong.moodTags;
+            }
+            if (!parsed.values.videoAspectRatio && snapSong.videoAspectRatio) {
+                parsed.values.videoAspectRatio = snapSong.videoAspectRatio;
             }
             parsed.values.videoUrl = null;
             parsed.values.videoPublicId = null;

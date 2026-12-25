@@ -878,6 +878,7 @@ export default function VideoEditor() {
           {/* ═══════ ROW 1: Video Preview Canvas ═══════ */}
           <div
             className={`ve-canvas-row ${isFullscreen && !showControls ? 'is-idle' : ''}`}
+            data-aspect-ratio={jobData?.song?.videoAspectRatio || '16:9'}
             onClick={isFullscreen ? handleMouseMove : undefined}
             onMouseMove={isFullscreen ? handleMouseMove : undefined}
             ref={canvasRowRef}
@@ -886,9 +887,9 @@ export default function VideoEditor() {
               <img
                 alt={`Frame ${currentFrameIndex + 1}`}
                 className="ve-preview-img"
-                height={1024}
+                height={jobData?.song?.videoAspectRatio === '9:16' ? 1792 : 1024}
                 src={frames[currentFrameIndex]?.imageUrl}
-                width={1792}
+                width={jobData?.song?.videoAspectRatio === '1:1' || jobData?.song?.videoAspectRatio === '9:16' ? 1024 : 1792}
               />
             ) : (
               <div className="ve-empty-canvas">

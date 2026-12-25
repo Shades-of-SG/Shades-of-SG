@@ -330,4 +330,41 @@ describe('RhythmGame controls and lifecycle', () => {
     fireEvent.pointerDown(screen.getByRole('button', { name: 'Lane 1' }), { pointerId: 1 })
     expect(screen.getAllByText('PERFECT').length).toBeGreaterThan(0)
   })
+
+  it('persists Lyric FX mode selection and removes the kinetic stage when Off', async () => {
+    renderGame()
+
+    const full = await screen.findByRole('button', { name: 'Full' })
+    const subtle = screen.getByRole('button', { name: 'Subtle' })
+    const off = screen.getByRole('button', { name: 'Off' })
+
+    expect(full).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByTestId('rhythm-kinetic-stage')).toBeInTheDocument()
+
+    fireEvent.click(subtle)
+    expect(subtle).toHaveAttribute('aria-pressed', 'true')
+    expect(localStorage.getItem('rhythmLyricFxMode')).toBe('subtle')
+    expect(document.querySelector('main.rhythm-page')).toHaveClass('lyric-fx-subtle')
+
+    fireEvent.click(off)
+    expect(off).toHaveAttribute('aria-pressed', 'true')
+    expect(localStorage.getItem('rhythmLyricFxMode')).toBe('off')
+    expect(screen.queryByTestId('rhythm-kinetic-stage')).not.toBeInTheDocument()
+  })
+
+  it('defaults Lyric FX to Subtle when prefers-reduced-motion is enabled', async () => {
+    vi.stubGlobal('matchMedia', vi.fn((query) => ({
+      addEventListener: vi.fn(),
+      addListener: vi.fn(),
+      matches: query === '(prefers-reduced-motion: reduce)',
+      media: query,
+      removeEventListener: vi.fn(),
+      removeListener: vi.fn(),
+    })))
+
+    renderGame()
+
+    expect(await screen.findByRole('button', { name: 'Subtle' })).toHaveAttribute('aria-pressed', 'true')
+    expect(document.querySelector('main.rhythm-page')).toHaveClass('lyric-fx-subtle')
+  })
 })

@@ -202,6 +202,30 @@ async function ensureSceneSegmentSchema(sequelize) {
     }
 }
 
+async function ensureSongKineticLyricsSchema(sequelize) {
+    const queryInterface = sequelize.getQueryInterface();
+    const columns = await queryInterface.describeTable('songs');
+
+    if (!columns.rhythm_kinetic_lyrics) {
+        await queryInterface.addColumn('songs', 'rhythm_kinetic_lyrics', {
+            allowNull: true,
+            type: sequelize.getDialect() === 'postgres' ? DataTypes.JSONB : DataTypes.JSON,
+        });
+    }
+}
+
+async function ensureSongVideoAspectRatioSchema(sequelize) {
+    const queryInterface = sequelize.getQueryInterface();
+    const columns = await queryInterface.describeTable('songs');
+
+    if (!columns.video_aspect_ratio) {
+        await queryInterface.addColumn('songs', 'video_aspect_ratio', {
+            allowNull: true,
+            type: DataTypes.STRING(16),
+        });
+    }
+}
+
 async function ensureDemoScenarioSchema(sequelize) {
     const queryInterface = sequelize.getQueryInterface();
     const rawTables = await queryInterface.showAllTables();
@@ -221,6 +245,8 @@ module.exports = {
     ensureGuestReflectionSchema,
     ensureReflectionModerationSchema,
     ensureSceneSegmentSchema,
+    ensureSongKineticLyricsSchema,
+    ensureSongVideoAspectRatioSchema,
     ensureSongSchema,
     ensureRhythmBeatmapSchema,
     ensureSongMediaSchema,

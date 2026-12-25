@@ -8,12 +8,108 @@ const { ensureYtDlpBinary, getManagedYtDlpPath } = require('../scripts/ensureYtD
 const TEMP_DIR = path.join(__dirname, '..', 'storage', 'temp');
 const YOUTUBE_URL_PATTERN = /^https?:\/\/((www|m|music)\.)?(youtube\.com|youtu\.be)\//i;
 const YOUTUBE_ID_PATTERN = /^[a-zA-Z0-9_-]{11}$/;
+const DEFAULT_MAX_YOUTUBE_DURATION_SECS = 480;
 const MAX_YOUTUBE_AUDIO_BYTES = 24 * 1024 * 1024;
 const RENDER_COOKIE_PATH = '/etc/secrets/cookies.txt';
 const LOCAL_COOKIE_PATH = path.resolve(process.cwd(), 'cookies.txt');
 const TEMP_COOKIE_PATH = path.join(os.tmpdir(), 'cookies.txt');
 
 let pendingDownloadPromise = null;
+
+function createHttpError(message, status, code) {
+    const error = new Error(message);
+    error.status = status;
+    error.statusCode = status;
+    if (code) error.code = code;
+    return error;
+}
+
+function getMaxYoutubeDurationSecs() {
+    const parsed = Number(process.env.MAX_YOUTUBE_DURATION_SECS);
+    if (Number.isFinite(parsed) && parsed > 0) {
+        return Math.floor(parsed);
+    }
+    return DEFAULT_MAX_YOUTUBE_DURATION_SECS;
+}
+
+function formatDurationSecs(seconds) {
+    const total = Math.max(0, Math.round(Number(seconds) || 0));
+    const hours = Math.floor(total / 3600);
+    const mins = Math.floor((total % 3600) / 60);
+    const secs = total % 60;
+    if (hours > 0) {
+        return `${hours}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+    }
+    return `${mins}:${String(secs).padStart(2, '0')}`;
+}
+
+function formatDurationLimitNoun(maxDurationSecs) {
+    if (maxDurationSecs % 60 === 0) {
+        return `${maxDurationSecs / 60}-minute`;
+    }
+    return formatDurationSecs(maxDurationSecs);
+}
+
+function formatDurationLimitPhrase(maxDurationSecs) {
+    if (maxDurationSecs % 60 === 0) {
+        const mins = maxDurationSecs / 60;
+        return mins === 1 ? '1 minute' : `${mins} minutes`;
+    }
+    return formatDurationSecs(maxDurationSecs);
+}
+
+function buildYoutubeMatchFilter(maxDurationSecs = getMaxYoutubeDurationSecs()) {
+    return `!is_live & live_status!=?is_live & live_status!=?is_upcoming & duration>0 & duration<=${maxDurationSecs}`;
+}
+
+function validateYoutubeVideoInfo(info, maxDurationSecs = getMaxYoutubeDurationSecs()) {
+    if (!info || typeof info !== 'object') {
+        throw createHttpError(
+            `Unable to verify the length of this YouTube video. Only standard videos up to ${formatDurationLimitPhrase(maxDurationSecs)} long are supported.`,
+            400,
+            'YOUTUBE_DURATION_UNKNOWN'
+        );
+    }
+
+    const isLive = Boolean(info.is_live ?? info.isLive);
+    const liveStatus = String(info.live_status ?? info.liveStatus ?? '').trim().toLowerCase();
+
+    if (isLive || liveStatus === 'is_live' || liveStatus === 'is_upcoming') {
+        throw createHttpError(
+            `YouTube livestreams and upcoming premieres are not supported. Paste a standard YouTube video up to ${formatDurationLimitPhrase(maxDurationSecs)} long.`,
+            400,
+            'YOUTUBE_LIVE_UNSUPPORTED'
+        );
+    }
+
+    const rawDuration = info.duration === null || info.duration === undefined || info.duration === ''
+        ? NaN
+        : Number(info.duration);
+
+    if (liveStatus === 'post_live' && (!Number.isFinite(rawDuration) || rawDuration <= 0)) {
+        throw createHttpError(
+            'This livestream recording is still processing on YouTube and has no final length yet. Please try again later or choose a standard video.',
+            400,
+            'YOUTUBE_LIVE_UNSUPPORTED'
+        );
+    }
+
+    if (!Number.isFinite(rawDuration) || rawDuration <= 0) {
+        throw createHttpError(
+            `Unable to verify the length of this YouTube video. Only standard videos up to ${formatDurationLimitPhrase(maxDurationSecs)} long are supported.`,
+            400,
+            'YOUTUBE_DURATION_UNKNOWN'
+        );
+    }
+
+    if (rawDuration > maxDurationSecs) {
+        throw createHttpError(
+            `This YouTube video is ${formatDurationSecs(Math.round(rawDuration))} long, which exceeds the ${formatDurationLimitNoun(maxDurationSecs)} limit. Please choose a shorter track or upload an audio file instead.`,
+            400,
+            'YOUTUBE_DURATION_EXCEEDED'
+        );
+    }
+}
 
 function resolveYtDlpCommand() {
     const configuredPath = process.env.YT_DLP_PATH?.trim();
@@ -65,6 +161,7 @@ function getAudioExtractionConfigStatus() {
         binaryReady: Boolean(process.env.YT_DLP_PATH?.trim() || fsSync.existsSync(getManagedYtDlpPath())),
         cookiesConfigured: hasConfiguredCookies(),
         jsRuntime: 'node',
+        maxDurationSecs: getMaxYoutubeDurationSecs(),
         maxFileSizeMb: MAX_YOUTUBE_AUDIO_BYTES / (1024 * 1024),
         tool: resolveYtDlpCommand(),
     };
@@ -136,7 +233,7 @@ function createYtDlpFailure(stderr, fallbackMessage) {
     return extractionError;
 }
 
-function getYouTubeMetadata(youtubeUrl) {
+function fetchYouTubeInfoJson(youtubeUrl) {
   return new Promise((resolve, reject) => {
     const attempt = (command, hasRetried = false) => {
       const child = spawn(command, [
@@ -187,13 +284,7 @@ function getYouTubeMetadata(youtubeUrl) {
         }
 
         try {
-          const data = JSON.parse(stdout)
-
-          resolve({
-            durationSecs: Math.round(Number(data.duration) || 0),
-            title: String(data.title || ''),
-            videoId: String(data.id || ''),
-          })
+          resolve(JSON.parse(stdout))
         } catch {
           const extractionError = new Error(
             'Unable to read YouTube metadata.'
@@ -208,40 +299,57 @@ function getYouTubeMetadata(youtubeUrl) {
   })
 }
 
+async function getYouTubeMetadata(youtubeUrl) {
+  const data = await fetchYouTubeInfoJson(youtubeUrl)
+  return {
+    durationSecs: Math.round(Number(data.duration) || 0),
+    title: String(data.title || ''),
+    videoId: String(data.id || ''),
+  }
+}
+
 async function extractAudioFromYouTube(youtubeUrl) {
-    validateYoutubeUrl(youtubeUrl);
+    const cleanUrl = String(youtubeUrl || '').trim();
+    validateYoutubeUrl(cleanUrl);
+
+    const maxDurationSecs = getMaxYoutubeDurationSecs();
+    const matchFilter = buildYoutubeMatchFilter(maxDurationSecs);
 
     await fs.mkdir(TEMP_DIR, { recursive: true });
 
     const jobId = `youtube-${Date.now()}-${Math.random().toString(16).slice(2)}`;
     const outputTemplate = path.join(TEMP_DIR, `${jobId}.%(ext)s`);
     const infoJsonPath = path.join(TEMP_DIR, `${jobId}.info.json`);
+    let parsedInfo = null;
     let metadata = {
         durationSecs: 0,
         title: '',
-        videoId: getYoutubeVideoId(youtubeUrl),
+        videoId: getYoutubeVideoId(cleanUrl),
     };
+    let ytDlpOutput = { stdout: '', stderr: '' };
 
     try {
-        await runYtDlp([
+        ytDlpOutput = await runYtDlpWithOutput([
             '--no-progress',
             '--write-info-json',
+            '--match-filters',
+            matchFilter,
             '--max-filesize',
             `${MAX_YOUTUBE_AUDIO_BYTES}`,
             '-f',
             'bestaudio[ext=m4a]/bestaudio[ext=webm]/bestaudio/best',
             '-o',
             outputTemplate,
-            youtubeUrl,
+            cleanUrl,
         ]);
 
         try {
             const rawInfo = await fs.readFile(infoJsonPath, 'utf8');
-            const info = JSON.parse(rawInfo);
+            parsedInfo = JSON.parse(rawInfo);
             metadata = {
-                durationSecs: Math.round(Number(info.duration) || 0),
-                title: String(info.title || ''),
-                videoId: String(info.id || getYoutubeVideoId(youtubeUrl)),
+                durationSecs: Math.round(Number(parsedInfo.duration) || 0),
+                title: String(parsedInfo.title || ''),
+                videoId: String(parsedInfo.id || getYoutubeVideoId(cleanUrl)),
             };
         } catch {
             // Leave fallback metadata if info.json was not written
@@ -253,9 +361,45 @@ async function extractAudioFromYouTube(youtubeUrl) {
     const extractedFile = await findExtractedFile(jobId);
 
     if (!extractedFile) {
+        const combinedOutput = `${ytDlpOutput.stdout}\n${ytDlpOutput.stderr}`;
+
+        if (/does not pass filter/i.test(combinedOutput)) {
+            let inspectedInfo = null;
+            try {
+                inspectedInfo = await fetchYouTubeInfoJson(cleanUrl);
+            } catch {
+                // Fall back to generic limit/livestream rejection below
+            }
+            if (inspectedInfo) {
+                validateYoutubeVideoInfo(inspectedInfo, maxDurationSecs);
+            }
+            throw createHttpError(
+                `This YouTube video cannot be used. Only standard (non-live) YouTube videos up to ${formatDurationLimitPhrase(maxDurationSecs)} long are supported.`,
+                400,
+                'YOUTUBE_FILTER_REJECTED'
+            );
+        }
+
+        if (/file is larger than max-filesize/i.test(combinedOutput)) {
+            throw createHttpError(
+                'Extracted YouTube audio is too large for AI transcription.',
+                413,
+                'YOUTUBE_FILE_TOO_LARGE'
+            );
+        }
+
         const error = new Error('YouTube audio extraction completed without producing an audio file.');
         error.status = 502;
         throw error;
+    }
+
+    if (parsedInfo) {
+        try {
+            validateYoutubeVideoInfo(parsedInfo, maxDurationSecs);
+        } catch (validationError) {
+            await removeFileQuietly(extractedFile);
+            throw validationError;
+        }
     }
 
     const stats = await fs.stat(extractedFile);
@@ -325,18 +469,28 @@ async function downloadMediaFromUrl(url, jobId) {
 }
 
 function validateYoutubeUrl(youtubeUrl) {
-    if (!youtubeUrl || !YOUTUBE_URL_PATTERN.test(youtubeUrl)) {
-        const error = new Error('A valid YouTube URL is required for server-side audio extraction.');
-        error.status = 400;
-        throw error;
+    const trimmed = String(youtubeUrl || '').trim();
+    if (!trimmed || !YOUTUBE_URL_PATTERN.test(trimmed)) {
+        throw createHttpError('A valid YouTube URL is required for server-side audio extraction.', 400);
     }
 
-    const videoId = getYoutubeVideoId(youtubeUrl);
+    try {
+        const parsedUrl = new URL(trimmed);
+        if (parsedUrl.pathname.toLowerCase() === '/playlist') {
+            throw createHttpError(
+                `YouTube playlists are not supported. Paste a link to a single video up to ${formatDurationLimitPhrase(getMaxYoutubeDurationSecs())} long.`,
+                400,
+                'YOUTUBE_PLAYLIST_UNSUPPORTED'
+            );
+        }
+    } catch (err) {
+        if (err.status === 400) throw err;
+    }
+
+    const videoId = getYoutubeVideoId(trimmed);
 
     if (!videoId || !YOUTUBE_ID_PATTERN.test(videoId)) {
-        const error = new Error('The YouTube link looks incomplete. Paste the full YouTube URL with an 11-character video ID.');
-        error.status = 400;
-        throw error;
+        throw createHttpError('The YouTube link looks incomplete. Paste the full YouTube URL with an 11-character video ID.', 400);
     }
 }
 
@@ -358,7 +512,7 @@ function getYoutubeVideoId(youtubeUrl) {
     }
 }
 
-function runYtDlp(args) {
+function runYtDlpWithOutput(args) {
     return new Promise((resolve, reject) => {
         const attempt = (command, hasRetried = false) => {
             const child = spawn(command, [
@@ -368,11 +522,20 @@ function runYtDlp(args) {
             ], {
                 windowsHide: true,
             });
+            let stdout = '';
             let stderr = '';
 
-            child.stderr.on('data', (chunk) => {
-                stderr += chunk.toString();
-            });
+            if (child.stdout) {
+                child.stdout.on('data', (chunk) => {
+                    stdout += chunk.toString();
+                });
+            }
+
+            if (child.stderr) {
+                child.stderr.on('data', (chunk) => {
+                    stderr += chunk.toString();
+                });
+            }
 
             child.on('error', (error) => {
                 if (error.code === 'ENOENT' && !hasRetried && canAutoInstallYtDlp()) {
@@ -397,7 +560,7 @@ function runYtDlp(args) {
 
             child.on('close', (code) => {
                 if (code === 0) {
-                    resolve();
+                    resolve({ stdout, stderr });
                     return;
                 }
 
@@ -407,6 +570,10 @@ function runYtDlp(args) {
 
         attempt(resolveYtDlpCommand());
     });
+}
+
+async function runYtDlp(args) {
+    await runYtDlpWithOutput(args);
 }
 
 const IGNORED_EXTRACTED_EXTENSIONS = new Set(['.json', '.part', '.ytdl', '.tmp']);
@@ -432,14 +599,19 @@ async function removeFileQuietly(filePath) {
 }
 
 module.exports = {
+    DEFAULT_MAX_YOUTUBE_DURATION_SECS,
+    buildYoutubeMatchFilter,
     createYtDlpFailure,
     downloadMediaFromUrl,
     extractAudioFromYouTube,
     findExtractedFile,
     getAudioExtractionConfigStatus,
     getCookieArgs,
+    getMaxYoutubeDurationSecs,
     getYouTubeMetadata,
     getYoutubeVideoId,
     resolveYtDlpCommand,
     runYtDlp,
+    validateYoutubeUrl,
+    validateYoutubeVideoInfo,
 };

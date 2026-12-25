@@ -55,6 +55,11 @@ const Song = sequelize.define('Song', {
         allowNull: true,
         field: 'transcription_segments',
     },
+    rhythmKineticLyrics: {
+        type: sequelize.getDialect() === 'postgres' ? DataTypes.JSONB : DataTypes.JSON,
+        allowNull: true,
+        field: 'rhythm_kinetic_lyrics',
+    },
     sectionRecommendations: {
         type: DataTypes.JSON,
         allowNull: true,
@@ -86,6 +91,7 @@ const Song = sequelize.define('Song', {
     audioPublicId: { type: DataTypes.STRING, allowNull: true, field: 'audio_public_id' },
     sourceYoutubeUrl: { type: DataTypes.TEXT, allowNull: true, field: 'source_youtube_url' },
     videoPublicId: { type: DataTypes.STRING, allowNull: true, field: 'video_public_id' },
+    videoAspectRatio: { type: DataTypes.STRING(16), allowNull: true, field: 'video_aspect_ratio' },
     durationSecs: { type: DataTypes.INTEGER, allowNull: true, field: 'duration_secs', validate: { min: 0 } },
     status: {
         type: DataTypes.ENUM('DRAFT', 'GENERATING', 'READY', 'PUBLISHED', 'ARCHIVED'),

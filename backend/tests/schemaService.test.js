@@ -7,6 +7,8 @@ const {
     ensureGameScoreSchema,
     ensureGenerationJobSchema,
     ensureSceneSegmentSchema,
+    ensureSongKineticLyricsSchema,
+    ensureSongVideoAspectRatioSchema,
 } = require('../services/schemaService');
 
 let sequelize;
@@ -83,4 +85,40 @@ test('repairs a legacy scene_segments table by adding blocks idempotently', asyn
 
     const columns = await sequelize.getQueryInterface().describeTable('scene_segments');
     expect(columns.blocks).toBeDefined();
+});
+
+test('repairs a legacy songs table by adding rhythm_kinetic_lyrics idempotently', async () => {
+    await sequelize.query(`
+        CREATE TABLE songs (
+            id TEXT PRIMARY KEY,
+            creator_id TEXT NOT NULL,
+            title TEXT NOT NULL,
+            created_at DATETIME NOT NULL,
+            updated_at DATETIME NOT NULL
+        )
+    `);
+
+    await ensureSongKineticLyricsSchema(sequelize);
+    await ensureSongKineticLyricsSchema(sequelize);
+
+    const columns = await sequelize.getQueryInterface().describeTable('songs');
+    expect(columns.rhythm_kinetic_lyrics).toMatchObject({ allowNull: true });
+});
+
+test('repairs a legacy songs table by adding video_aspect_ratio idempotently', async () => {
+    await sequelize.query(`
+        CREATE TABLE songs (
+            id TEXT PRIMARY KEY,
+            creator_id TEXT NOT NULL,
+            title TEXT NOT NULL,
+            created_at DATETIME NOT NULL,
+            updated_at DATETIME NOT NULL
+        )
+    `);
+
+    await ensureSongVideoAspectRatioSchema(sequelize);
+    await ensureSongVideoAspectRatioSchema(sequelize);
+
+    const columns = await sequelize.getQueryInterface().describeTable('songs');
+    expect(columns.video_aspect_ratio).toMatchObject({ allowNull: true });
 });

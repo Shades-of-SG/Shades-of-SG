@@ -2996,6 +2996,14 @@
   margin: 0;
 }
 
+.cgj-job-error {
+  color: #fca5a5;
+  font-size: 0.85rem;
+  line-height: 1.4;
+  margin: 0.25rem 0 0;
+  overflow-wrap: anywhere;
+}
+
 .cgj-job-actions {
   align-items: center;
   display: flex;
@@ -4778,6 +4786,11 @@
     padding: 0;
   }
 
+  .rhythm-page .rhythm-background-video,
+  .rhythm-page .rhythm-video-overlay {
+    position: absolute;
+  }
+
   .rhythm-shell {
     display: flex;
     flex-direction: column;
@@ -4841,7 +4854,7 @@
   .judgement {
     font-size: clamp(2rem, 5dvw, 3.5rem);
     text-align: center;
-    top: 44%;
+    top: 32%;
     white-space: nowrap;
   }
 
@@ -5667,6 +5680,15 @@
     aspect-ratio: 16 / 9;
     height: auto;
     width: 100%;
+  }
+
+  .ve-canvas-row[data-aspect-ratio='1:1'] {
+    aspect-ratio: 1 / 1;
+  }
+
+  .ve-canvas-row[data-aspect-ratio='9:16'] {
+    aspect-ratio: 9 / 16;
+    max-height: 52dvh;
   }
 
   .ve-overlay-btn,

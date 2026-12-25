@@ -1,0 +1,84 @@
+import { useEffect, useRef, useState } from 'react'
+import { findActiveCueState } from '../../utils/kineticLyricsResolver'
+import KineticLyricStage from './KineticLyricStage'
+import KineticVfxCanvas from './KineticVfxCanvas'
+import './kineticLyrics.css'
+
+const EMPTY_STATE = { cueIndex: -1, wordIndex: -1, cue: null, visibleWords: [], activeWord: null }
+
+export default function RhythmKineticStage({
+  audioTimeRef,
+  beatHitPulseRef,
+  fxMode = 'full',
+  isHoloboxPortrait = false,
+  isReducedMotion = false,
+  onCameraPunch,
+  phase = 'ready',
+  script,
+}) {
+  const [activeState, setActiveState] = useState(EMPTY_STATE)
+  const [isInverted, setIsInverted] = useState(false)
+  const lastIndicesRef = useRef({ cueIndex: -1, wordIndex: -1 })
+
+  useEffect(() => {
+    if (fxMode === 'off' || phase !== 'playing') {
+      if (phase === 'ready' || phase === 'finished') {
+        lastIndicesRef.current = { cueIndex: -1, wordIndex: -1 }
+      }
+      return undefined
+    }
+
+    const cues = Array.isArray(script?.cues) ? script.cues : []
+    if (cues.length === 0) return undefined
+
+    let rafId = null
+    const poll = () => {
+      const audioMs = Number(audioTimeRef?.current) || 0
+      const next = findActiveCueState(cues, audioMs)
+      if (
+        next.cueIndex !== lastIndicesRef.current.cueIndex
+        || next.wordIndex !== lastIndicesRef.current.wordIndex
+      ) {
+        lastIndicesRef.current = { cueIndex: next.cueIndex, wordIndex: next.wordIndex }
+        setActiveState(next)
+      }
+      rafId = requestAnimationFrame(poll)
+    }
+
+    rafId = requestAnimationFrame(poll)
+    return () => {
+      if (rafId !== null) cancelAnimationFrame(rafId)
+    }
+  }, [audioTimeRef, fxMode, phase, script])
+
+  if (fxMode === 'off') return null
+
+  const visibleState = phase === 'ready' || phase === 'finished' ? EMPTY_STATE : activeState
+
+  return (
+    <div
+      aria-hidden="true"
+      className="rhythm-kinetic-stage"
+      data-testid="rhythm-kinetic-stage"
+    >
+      <KineticVfxCanvas
+        audioTimeRef={audioTimeRef}
+        beatHitPulseRef={beatHitPulseRef}
+        fxMode={fxMode}
+        isHoloboxPortrait={isHoloboxPortrait}
+        isReducedMotion={isReducedMotion}
+        onCameraPunch={onCameraPunch}
+        onInvertFlashChange={setIsInverted}
+        phase={phase}
+        script={script}
+      />
+      <KineticLyricStage
+        activeState={visibleState}
+        fxMode={fxMode}
+        isHoloboxPortrait={isHoloboxPortrait}
+        isInverted={fxMode === 'full' && isInverted}
+        palette={script?.palette}
+      />
+    </div>
+  )
+}

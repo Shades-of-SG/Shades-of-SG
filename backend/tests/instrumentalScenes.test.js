@@ -631,4 +631,60 @@ describe('generationController pure-instrumental flow & prompt regeneration', ()
     expect(mockChatCreate.mock.calls[0][0].messages[1].content).toContain('[Instrumental Drop — High Energy]')
     expect(mockChatCreate.mock.calls[0][0].messages[1].content).toContain('45.00s - 49.00s')
   })
+
+  it('persists Whisper-detected language when song languages are empty and preserves creator selections', async () => {
+    const emptyLangSong = await Song.create({
+      creatorId: creator.id,
+      title: 'Homeward',
+      artist: 'SG Singer',
+      languages: [],
+      otherLanguages: [],
+      sourceYoutubeUrl: 'https://www.youtube.com/watch?v=langempty12',
+      audioUrl: 'https://media.example/homeward.mp3',
+      status: 'GENERATING',
+    })
+    const emptyLangJob = await GenerationJob.create({ songId: emptyLangSong.id, status: 'PROCESSING' })
+
+    const chosenLangSong = await Song.create({
+      creatorId: creator.id,
+      title: 'Rasa Sayang',
+      artist: 'SG Choir',
+      language: 'Malay',
+      languages: ['Malay'],
+      otherLanguages: [],
+      sourceYoutubeUrl: 'https://www.youtube.com/watch?v=langchosen1',
+      audioUrl: 'https://media.example/rasa.mp3',
+      status: 'GENERATING',
+    })
+    const chosenLangJob = await GenerationJob.create({ songId: chosenLangSong.id, status: 'PROCESSING' })
+
+    mockDownloadMediaFromUrl.mockImplementation(async () => ({
+      filePath: sampleWav,
+      fileName: 'test_instrumental_energy.wav',
+      mimeType: 'audio/wav',
+      cleanup: jest.fn().mockResolvedValue(undefined),
+    }))
+    jest.spyOn(aiStorageService, 'uploadAudioStream').mockResolvedValue({
+      audioUrl: 'https://media.example/homeward.mp3',
+      audioPublicId: 'audio/homeward',
+      duration: 18,
+    })
+    mockTranscribeMediaBuffer.mockResolvedValue({
+      detectedLanguage: 'English',
+      detectedLanguages: ['English'],
+      detectedOtherLanguages: [],
+      segments: [{ start: 0, end: 4, text: 'Walking home tonight' }],
+    })
+    mockChatCreate.mockRejectedValue(new Error('Skip LLM for fallback verification'))
+
+    await runGenerationPipeline(emptyLangJob.id)
+    await emptyLangSong.reload()
+    expect(emptyLangSong.languages).toEqual(['English'])
+    expect(emptyLangSong.language).toBe('English')
+
+    await runGenerationPipeline(chosenLangJob.id)
+    await chosenLangSong.reload()
+    expect(chosenLangSong.languages).toEqual(['Malay'])
+    expect(chosenLangSong.language).toBe('Malay')
+  })
 })

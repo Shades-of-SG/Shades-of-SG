@@ -42,10 +42,13 @@ jest.mock('../models', () => ({
 const {
   resolveVisualStyle,
   normalizeScenePacing,
+  normalizeVideoAspectRatio,
+  getAspectRatioConfig,
   isHeritageTheme,
 } = require('../config/visualStyles')
 const { generateScenePlan } = require('../services/aiScenePlanner')
 const { generateSingleFrame } = require('../services/frameGenerator')
+const { optimizeImageUrlForAssembly } = require('../services/videoAssembler')
 const { generateSongCurationDetails } = require('../services/aiCurationPlanner')
 const { resetOpenAiTextClientForTests } = require('../services/openaiTextClient')
 const { GenerationJob, Song, SceneSegment, Instrument } = require('../models')
@@ -75,6 +78,27 @@ describe('visualStyles config helpers', () => {
     expect(isHeritageTheme('National Day Pop')).toBe(true)
     expect(isHeritageTheme('Anime')).toBe(false)
     expect(isHeritageTheme('Neon Sci-Fi')).toBe(false)
+  })
+
+  it('normalizes video aspect ratio presets and aliases safely', () => {
+    expect(normalizeVideoAspectRatio('1:1')).toBe('1:1')
+    expect(normalizeVideoAspectRatio('holobox')).toBe('1:1')
+    expect(normalizeVideoAspectRatio('9x16')).toBe('9:16')
+    expect(normalizeVideoAspectRatio('widescreen')).toBe('16:9')
+    expect(normalizeVideoAspectRatio('unknown')).toBe('16:9')
+    expect(normalizeVideoAspectRatio('unknown', null)).toBeNull()
+    expect(getAspectRatioConfig('1:1')).toMatchObject({
+      key: '1:1',
+      imageSize: '1024x1024',
+      videoWidth: 720,
+      videoHeight: 720,
+    })
+    expect(getAspectRatioConfig('9:16')).toMatchObject({
+      key: '9:16',
+      imageSize: '1024x1792',
+      videoWidth: 540,
+      videoHeight: 960,
+    })
   })
 })
 
@@ -145,11 +169,12 @@ describe('aiScenePlanner visual styles & pacing', () => {
       }],
     })
 
-    await generateScenePlan('job-anime', 'song-anime', { visualStyle: 'anime', scenePacing: 'line_by_line' })
+    await generateScenePlan('job-anime', 'song-anime', { visualStyle: 'anime', scenePacing: 'line_by_line', videoAspectRatio: '1:1' })
 
     const systemContent = mockChatCreate.mock.calls[0][0].messages[0].content
     expect(systemContent).toContain('Japanese theatrical anime film still')
     expect(systemContent).toContain('LINE-BY-LINE PACING')
+    expect(systemContent).toContain('Square 1:1 composition')
     expect(systemContent).not.toContain("Singapore's rich heritage")
     expect(mockUpdate).not.toHaveBeenCalled()
   })
@@ -215,6 +240,21 @@ describe('frameGenerator quality defaults', () => {
       output_compression: 95,
       n: 1,
     })
+  })
+
+  it('uses 1024x1024 for 1:1 and 1024x1792 for 9:16 and matches Cloudinary assembly resize', async () => {
+    mockImagesGenerate.mockResolvedValue({ data: [{ b64_json: 'ZmFrZQ==' }] })
+    mockCloudinaryUpload.mockImplementation((_dataUri, _opts, cb) => cb(null, { secure_url: 'https://res.cloudinary.com/demo/image.jpg' }))
+
+    await generateSingleFrame('Centered Holobox scene', { aspectRatio: '1:1' })
+    expect(mockImagesGenerate).toHaveBeenLastCalledWith(expect.objectContaining({ size: '1024x1024' }))
+
+    await generateSingleFrame('Vertical portrait scene', { aspectRatio: '9:16' })
+    expect(mockImagesGenerate).toHaveBeenLastCalledWith(expect.objectContaining({ size: '1024x1792' }))
+
+    expect(
+      optimizeImageUrlForAssembly('https://res.cloudinary.com/demo/image/upload/v1/frame.jpg', { width: 720, height: 720 }),
+    ).toBe('https://res.cloudinary.com/demo/image/upload/w_720,h_720,c_fill,f_jpg,q_auto:good/v1/frame.jpg')
   })
 })
 

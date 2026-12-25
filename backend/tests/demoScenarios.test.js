@@ -25,6 +25,7 @@ const audioExtractionService = require('../services/audioExtractionService')
 const cloudinaryService = require('../services/cloudinaryService')
 const frameGenerator = require('../services/frameGenerator')
 const videoAssembler = require('../services/videoAssembler')
+const kineticLyricsGenerator = require('../services/kineticLyricsGenerator')
 const {
   normalizeTriggerUrl,
   runDemoPhase1And2,
@@ -110,6 +111,17 @@ describe('Open House demo scenario lifecycle', () => {
         { id: 'b0', start: 0, end: 4, text: 'Line one' },
         { id: 'b1', start: 4, end: 8, text: 'Line two' },
       ],
+      rhythmKineticLyrics: {
+        version: 1,
+        vibe: 'hero_3d_edit',
+        resolvedVibe: 'hero_3d_edit',
+        source: 'AI',
+        transcriptHash: 'abc123',
+        palette: { primary: '#ffffff', accent: '#ff2d55', secondary: '#fb7185', particleColor: '#ff4d8d' },
+        ambientParticles: 'embers',
+        generatedAt: '2026-12-25T05:00:00.000Z',
+        cues: [{ lineIndex: 0, startMs: 0, endMs: 4000, mode: 'hero_3d', font: 'impact', lineVfx: null, words: [{ text: 'Line', startMs: 0, endMs: 2000, emphasis: 'climax', color: '#ff2d55', vfx: 'glass_shatter' }] }],
+      },
       audioUrl: 'https://cdn.example/starlight.mp3',
       videoUrl: 'https://cdn.example/starlight.mp4',
       coverImageUrl: 'https://cdn.example/cover.jpg',
@@ -277,13 +289,24 @@ describe('Open House demo scenario lifecycle', () => {
     expect(exportRes.body.videoUrl).toBe('https://cdn.example/starlight.mp4')
     expect(assembleSpy).not.toHaveBeenCalled()
 
-    // 7. Instant beatmap cloning for all 3 difficulties
+    // 7. Instant beatmap & kinetic lyrics cloning for all 3 difficulties (zero OpenAI calls)
+    const kineticSpy = jest.spyOn(kineticLyricsGenerator, 'generateKineticLyrics')
     const beatmapsRes = await request(app)
       .post(`/api/songs/${clonedSongId}/beatmaps/generate-all`)
       .set(auth())
       .send({ mode: 'AI' })
     expect(beatmapsRes.status).toBe(201)
     expect(beatmapsRes.body.beatmaps).toHaveLength(3)
+    expect(beatmapsRes.body.kineticLyrics).toMatchObject({ vibe: 'hero_3d_edit', source: 'AI', cueCount: 1 })
+    expect(kineticSpy).not.toHaveBeenCalled()
+
+    const matchingKineticRes = await request(app)
+      .post(`/api/songs/${clonedSongId}/beatmaps/kinetic-lyrics/generate`)
+      .set(auth())
+      .send({ vibe: 'hero_3d_edit' })
+    expect(matchingKineticRes.status).toBe(201)
+    expect(matchingKineticRes.body.summary).toMatchObject({ vibe: 'hero_3d_edit', source: 'AI' })
+    expect(kineticSpy).not.toHaveBeenCalled()
 
     // 8. Reset removes cloned song/job/rows without deleting template or source song
     const resetRes = await request(app)

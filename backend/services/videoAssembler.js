@@ -8,18 +8,21 @@ const ffmpegPath = require('ffmpeg-static')
 ffmpeg.setFfmpegPath(ffmpegPath)
 
 const { GenerationJob, Song, SceneSegment, GeneratedFrame } = require('../models')
+const { getAspectRatioConfig } = require('../config/visualStyles')
 const aiStorageService = require('./aiStorageService')
 const { buildSrtFromSegments } = require('../utils/sceneBlocks')
 
 // --- Helper Functions ---
 
-function optimizeImageUrlForAssembly(url) {
+function optimizeImageUrlForAssembly(url, options = {}) {
   if (typeof url !== 'string') return url
   const match = url.match(/^(https:\/\/res\.cloudinary\.com\/[^/]+\/image\/upload\/)(.*)$/i)
   if (!match) return url
   const [, prefix, rest] = match
   if (/^[^/]*w_\d+/i.test(rest)) return url
-  return `${prefix}w_960,h_540,c_fill,f_jpg,q_auto:good/${rest}`
+  const width = Number(options?.width) || 960
+  const height = Number(options?.height) || 540
+  return `${prefix}w_${width},h_${height},c_fill,f_jpg,q_auto:good/${rest}`
 }
 
 /**
@@ -109,6 +112,7 @@ async function assembleVideo(jobId, songId, burnCaptionsOrOptions = false) {
 
     const song = await Song.findByPk(songId)
     if (!song) throw new Error(`Song ${songId} not found`)
+    const aspectConfig = getAspectRatioConfig(options.videoAspectRatio || song.videoAspectRatio)
 
     // Audio URL fallback: recover from local temp files if audioUrl is missing
     if (!song.audioUrl) {
@@ -171,7 +175,10 @@ async function assembleVideo(jobId, songId, burnCaptionsOrOptions = false) {
 
       const imgPath = path.join(tempDir, `img_${jobId}_${i}.jpg`)
       filesToCleanup.push(imgPath)
-      await downloadFile(optimizeImageUrlForAssembly(segmentImageUrl), imgPath)
+      await downloadFile(
+        optimizeImageUrlForAssembly(segmentImageUrl, { width: aspectConfig.videoWidth, height: aspectConfig.videoHeight }),
+        imgPath,
+      )
       localImagePaths.push(imgPath)
 
       // Calculate duration for this segment using next scene start, song duration, or segment.endTime
@@ -227,8 +234,8 @@ async function assembleVideo(jobId, songId, burnCaptionsOrOptions = false) {
     const escapedSrtPath = escapePathForFFmpeg(srtPath)
 
     const filters = [
-      'scale=960:540:force_original_aspect_ratio=decrease',
-      'pad=960:540:(ow-iw)/2:(oh-ih)/2',
+      `scale=${aspectConfig.videoWidth}:${aspectConfig.videoHeight}:force_original_aspect_ratio=decrease`,
+      `pad=${aspectConfig.videoWidth}:${aspectConfig.videoHeight}:(ow-iw)/2:(oh-ih)/2`,
     ]
     if (hasSubtitles) {
       filters.push(`subtitles=filename='${escapedSrtPath}'`)

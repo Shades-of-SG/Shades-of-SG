@@ -416,6 +416,25 @@ test('generation start uses an existing Song id and creates no duplicate Song ro
     expect(song.status).toBe('GENERATING');
 });
 
+test('generation start rejects a non-demo YouTube playlist URL before creating a job', async () => {
+    const song = await Song.create({
+        creatorId: creator.id,
+        rawLyrics: 'Test lyrics',
+        sourceYoutubeUrl: 'https://www.youtube.com/playlist?list=PL123456',
+        status: 'DRAFT',
+        title: 'Playlist Track',
+    });
+
+    const response = await request(app)
+        .post('/api/generation/start').set(auth(creatorToken)).send({ songId: song.id });
+
+    expect(response.status).toBe(400);
+    expect(response.body.message).toMatch(/playlists are not supported/i);
+    expect(await GenerationJob.count({ where: { songId: song.id } })).toBe(0);
+    await song.reload();
+    expect(song.status).toBe('DRAFT');
+});
+
 test('duplicate active generation jobs are rejected and retry is allowed only after failure', async () => {
     const song = await Song.create({ ...completeSong, creatorId: creator.id, status: 'DRAFT' });
     const first = await request(app)

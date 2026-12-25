@@ -12,6 +12,8 @@ import { trackAnalyticsEvent } from '../services/analyticsService'
 import { storePendingScoreClaim } from '../services/pendingScoreClaim'
 import { applyJudgement, calculateWeightedAccuracy, completeHold, createStats } from '../utils/rhythmScoring'
 import { getNoteProgress, getSongTimeMs, getTimingJudgement, isMissed, JUDGEMENT_WINDOWS } from '../utils/rhythmTiming'
+import { resolveKineticLyricsScript } from '../utils/kineticLyricsResolver'
+import RhythmKineticStage from './rhythm/RhythmKineticStage'
 
 const LANES = [
   { key: 'd', label: 'D', color: '#ff4d8d' },
@@ -20,6 +22,45 @@ const LANES = [
   { key: 'k', label: 'K', color: '#38bdf8' },
 ]
 const BACKGROUND_MODE_KEY = 'rhythmBackgroundMode'
+const LYRIC_FX_MODE_KEY = 'rhythmLyricFxMode'
+const LYRIC_FX_MODES = [
+  { key: 'full', label: 'Full' },
+  { key: 'subtle', label: 'Subtle' },
+  { key: 'off', label: 'Off' },
+]
+
+function readReducedMotion() {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false
+  return Boolean(window.matchMedia('(prefers-reduced-motion: reduce)')?.matches)
+}
+
+function readInitialLyricFxMode() {
+  const saved = typeof localStorage !== 'undefined' ? localStorage.getItem(LYRIC_FX_MODE_KEY) : null
+  if (saved === 'full' || saved === 'subtle' || saved === 'off') return saved
+  return readReducedMotion() ? 'subtle' : 'full'
+}
+
+function getLaneFillColors(lyricFxMode) {
+  if (lyricFxMode === 'off') {
+    return {
+      backdrop: 'rgba(5, 4, 18, 0.8)',
+      even: 'rgba(7,8,24,.48)',
+      odd: 'rgba(20,12,35,.48)',
+    }
+  }
+  if (lyricFxMode === 'subtle') {
+    return {
+      backdrop: 'rgba(5, 4, 18, 0.56)',
+      even: 'rgba(7, 8, 24, 0.22)',
+      odd: 'rgba(20, 12, 35, 0.30)',
+    }
+  }
+  return {
+    backdrop: 'rgba(5, 4, 18, 0.42)',
+    even: 'rgba(7, 8, 24, 0.16)',
+    odd: 'rgba(20, 12, 35, 0.24)',
+  }
+}
 
 function readHoloboxPortrait() {
   if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false
@@ -85,12 +126,13 @@ function resizeCanvas(canvas) {
 
 function drawGame(canvas, notes, songTimeMs, difficulty, pressedLanes, noteSpeed = 1, options = {}) {
   if (!canvas) return
-  const { direction = 'down', showKeyLabels = true } = options
+  const { direction = 'down', lyricFxMode = 'full', showKeyLabels = true } = options
+  const laneColors = getLaneFillColors(lyricFxMode)
   const { context, height, width } = resizeCanvas(canvas)
   const laneWidth = width / 4
   const hitLineY = getHitLineY(height, direction)
   context.clearRect(0, 0, width, height)
-  context.fillStyle = 'rgba(5, 4, 18, 0.8)'
+  context.fillStyle = laneColors.backdrop
   context.fillRect(0, 0, width, height)
 
   const receptorHeight = Math.round(Math.max(50, Math.min(72, height * 0.068)))
@@ -100,7 +142,7 @@ function drawGame(canvas, notes, songTimeMs, difficulty, pressedLanes, noteSpeed
     LANES.forEach((lane, index) => {
       const x = index * laneWidth
       const isPressed = pressedLanes.has(index)
-      context.fillStyle = isPressed ? `${lane.color}24` : index % 2 ? 'rgba(20,12,35,.48)' : 'rgba(7,8,24,.48)'
+      context.fillStyle = isPressed ? `${lane.color}24` : index % 2 ? laneColors.odd : laneColors.even
       context.fillRect(x, 0, laneWidth, height)
       if (isPressed) {
         const beamHeight = height * 0.36
@@ -156,7 +198,7 @@ function drawGame(canvas, notes, songTimeMs, difficulty, pressedLanes, noteSpeed
   } else {
     LANES.forEach((lane, index) => {
       const x = index * laneWidth
-      context.fillStyle = pressedLanes.has(index) ? `${lane.color}2c` : index % 2 ? 'rgba(20,12,35,.48)' : 'rgba(7,8,24,.48)'
+      context.fillStyle = pressedLanes.has(index) ? `${lane.color}2c` : index % 2 ? laneColors.odd : laneColors.even
       context.fillRect(x, 0, laneWidth, height)
       context.strokeStyle = 'rgba(255,255,255,.14)'
       context.lineWidth = 1
@@ -215,11 +257,15 @@ export default function RhythmGame() {
   const canvasRef = useRef(null)
   const audioRef = useRef(null)
   const videoRef = useRef(null)
+  const pageRef = useRef(null)
   const animationRef = useRef(null)
+  const punchAnimRef = useRef(null)
   const timersRef = useRef([])
   const notesRef = useRef([])
   const statsRef = useRef(createStats())
   const songTimeRef = useRef(0)
+  const audioTimeRef = useRef(0)
+  const beatHitPulseRef = useRef(0)
   const pressedKeysRef = useRef(new Set())
   const activeHoldsRef = useRef(new Map())
   const finishedRef = useRef(false)
@@ -239,6 +285,8 @@ export default function RhythmGame() {
   const [noteSpeed, setNoteSpeed] = useState(() => Number(localStorage.getItem('rhythmNoteSpeed') || 1))
   const [volume, setVolume] = useState(() => Number(localStorage.getItem('rhythmVolume') || 0.8))
   const [backgroundMode, setBackgroundMode] = useState(() => localStorage.getItem(BACKGROUND_MODE_KEY) === 'purple' ? 'purple' : 'video')
+  const [lyricFxMode, setLyricFxMode] = useState(readInitialLyricFxMode)
+  const [isReducedMotion, setIsReducedMotion] = useState(readReducedMotion)
   const [previewOffsetMs, setPreviewOffsetMs] = useState(0)
   const [savedPreviewOffsetMs, setSavedPreviewOffsetMs] = useState(0)
   const [previewMessage, setPreviewMessage] = useState('')
@@ -247,8 +295,58 @@ export default function RhythmGame() {
 
   const renderOptions = useMemo(() => ({
     direction: isHoloboxPortrait ? 'up' : 'down',
+    lyricFxMode,
     showKeyLabels: !isHoloboxPortrait,
-  }), [isHoloboxPortrait])
+  }), [isHoloboxPortrait, lyricFxMode])
+
+  const kineticScript = useMemo(() => resolveKineticLyricsScript(song, beatmap), [beatmap, song])
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return undefined
+    const motionQuery = window.matchMedia('(prefers-reduced-motion: reduce)')
+    if (!motionQuery) return undefined
+    const handleMotionChange = (event) => setIsReducedMotion(Boolean(event.matches))
+    if (typeof motionQuery.addEventListener === 'function') {
+      motionQuery.addEventListener('change', handleMotionChange)
+      return () => motionQuery.removeEventListener('change', handleMotionChange)
+    }
+    motionQuery.addListener?.(handleMotionChange)
+    return () => motionQuery.removeListener?.(handleMotionChange)
+  }, [])
+
+  const clearStagePunch = useCallback(() => {
+    if (punchAnimRef.current !== null) {
+      cancelAnimationFrame(punchAnimRef.current)
+      punchAnimRef.current = null
+    }
+    if (pageRef.current) {
+      pageRef.current.style.setProperty('--stage-scale', '1')
+      pageRef.current.style.setProperty('--stage-shake-x', '0px')
+      pageRef.current.style.setProperty('--stage-shake-y', '0px')
+    }
+  }, [])
+
+  const handleCameraPunch = useCallback(() => {
+    if (lyricFxMode !== 'full' || isReducedMotion || !pageRef.current) return
+    clearStagePunch()
+    const startedAt = performance.now()
+    const durationMs = 260
+    const step = (now) => {
+      const el = pageRef.current
+      if (!el) { punchAnimRef.current = null; return }
+      const progress = Math.min(1, (now - startedAt) / durationMs)
+      const decay = Math.pow(1 - progress, 2)
+      const scale = 1 + 0.065 * decay
+      const shakeX = Math.sin(progress * Math.PI * 5) * 6 * decay
+      const shakeY = Math.cos(progress * Math.PI * 4) * 3.5 * decay
+      el.style.setProperty('--stage-scale', scale.toFixed(4))
+      el.style.setProperty('--stage-shake-x', `${shakeX.toFixed(2)}px`)
+      el.style.setProperty('--stage-shake-y', `${shakeY.toFixed(2)}px`)
+      if (progress < 1) punchAnimRef.current = requestAnimationFrame(step)
+      else clearStagePunch()
+    }
+    punchAnimRef.current = requestAnimationFrame(step)
+  }, [clearStagePunch, isReducedMotion, lyricFxMode])
 
   useEffect(() => {
     if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return undefined
@@ -322,13 +420,16 @@ export default function RhythmGame() {
     activeHoldsRef.current.clear()
     finishedRef.current = false
     songTimeRef.current = 0
+    audioTimeRef.current = 0
+    beatHitPulseRef.current = 0
+    clearStagePunch()
     syncStats(createStats(freshNotes.length))
     setSongTimeMs(0)
     setCountdown(null)
     setJudgement('READY')
     setPhase('ready')
     drawGame(canvasRef.current, freshNotes, 0, difficulty, pressedKeysRef.current, noteSpeed, renderOptions)
-  }, [difficulty, noteSpeed, renderOptions, syncStats])
+  }, [clearStagePunch, difficulty, noteSpeed, renderOptions, syncStats])
 
   useEffect(() => {
     const controller = new AbortController()
@@ -422,6 +523,7 @@ export default function RhythmGame() {
       .sort((a, b) => Math.abs(a.error) - Math.abs(b.error))[0]
     if (!candidate) return
     const result = getTimingJudgement(candidate.error)
+    if (result !== 'MISS') beatHitPulseRef.current = 1
     if (candidate.note.type === 'hold') {
       activeHoldsRef.current.set(laneIndex, { id: candidate.note.id, startJudgement: result })
       updateNote(candidate.note.id, { status: 'holding' })
@@ -439,6 +541,7 @@ export default function RhythmGame() {
     function tick() {
       if (!audioRef.current) return
       const effectiveOffset = preview ? previewOffsetMs : (beatmap?.offsetMs || 0)
+      audioTimeRef.current = audioRef.current.currentTime * 1000
       const now = getSongTimeMs(audioRef.current.currentTime, effectiveOffset, 0)
       songTimeRef.current = now
       let changed = false
@@ -454,6 +557,7 @@ export default function RhythmGame() {
           syncStats(next)
           activeHoldsRef.current.delete(note.lane)
           updateNote(note.id, { status: 'hit' })
+          beatHitPulseRef.current = 1
           showJudgement('HOLD COMPLETE')
           changed = true
         }
@@ -548,7 +652,7 @@ export default function RhythmGame() {
     return () => { window.removeEventListener('keydown', keyDown); window.removeEventListener('keyup', keyUp); window.removeEventListener('blur', blur); document.removeEventListener('visibilitychange', visibilityChange) }
   }, [pauseGame, phase, pressLane, releaseLane, requestRestart, resumeGame])
 
-  useEffect(() => () => { cancelAnimationFrame(animationRef.current); timersRef.current.forEach(clearTimeout); clearTimeout(judgementTimerRef.current) }, [])
+  useEffect(() => () => { cancelAnimationFrame(animationRef.current); clearStagePunch(); timersRef.current.forEach(clearTimeout); clearTimeout(judgementTimerRef.current) }, [clearStagePunch])
 
   const details = useMemo(
     () => `${beatmap?.generationSource || '—'} map · ${totalNotes} notes · ${isHoloboxPortrait ? 'Touch lanes' : 'D F J K'}`,
@@ -571,6 +675,12 @@ export default function RhythmGame() {
     setBackgroundMode(mode)
     localStorage.setItem(BACKGROUND_MODE_KEY, mode)
   }, [])
+
+  const selectLyricFx = useCallback((mode) => {
+    setLyricFxMode(mode)
+    localStorage.setItem(LYRIC_FX_MODE_KEY, mode)
+    if (mode !== 'full') clearStagePunch()
+  }, [clearStagePunch])
 
   const protectPlaybackPosition = useCallback(() => {
     const audio = audioRef.current
@@ -600,10 +710,22 @@ export default function RhythmGame() {
   }, [beatmap?.status, difficulty, preview, previewOffsetMs, savedPreviewOffsetMs, songId, token])
 
   return (
-    <main className={`rhythm-page ${showVideoBackground ? 'has-video-background' : 'video-fallback'}`}>
+    <main className={`rhythm-page ${showVideoBackground ? 'has-video-background' : 'video-fallback'} lyric-fx-${lyricFxMode}`} ref={pageRef}>
       {showVideoBackground && <video aria-hidden="true" className="rhythm-background-video" loop muted playsInline ref={videoRef} src={song.videoUrl} />}
       {song?.audioUrl && <audio onEnded={finishAtAudioEnd} onSeeking={protectPlaybackPosition} preload="auto" ref={audioRef} src={song.audioUrl} />}
       <div className="rhythm-video-overlay" />
+      {lyricFxMode !== 'off' && (
+        <RhythmKineticStage
+          audioTimeRef={audioTimeRef}
+          beatHitPulseRef={beatHitPulseRef}
+          fxMode={lyricFxMode}
+          isHoloboxPortrait={isHoloboxPortrait}
+          isReducedMotion={isReducedMotion}
+          onCameraPunch={handleCameraPunch}
+          phase={phase}
+          script={kineticScript}
+        />
+      )}
       <section className="rhythm-shell">
         <nav className="game-top-icons" aria-label="Gameplay navigation">
           <button aria-label={preview ? 'Back to Studio' : 'Exit to rhythm song selection'} data-tooltip={preview ? 'Back to Studio' : 'Exit game'} onClick={requestExit} title={preview ? 'Back to Studio' : 'Exit game'} type="button"><ArrowLeft aria-hidden="true" /><span>{preview ? 'Studio' : 'Exit'}</span></button>
@@ -641,6 +763,22 @@ export default function RhythmGame() {
                 <button aria-pressed={showVideoBackground} className={showVideoBackground ? 'is-active' : ''} disabled={!song?.videoUrl} onClick={() => selectBackground('video')} title={song?.videoUrl ? 'Use the song music video as the background' : 'No music video is available for this song'} type="button">Music video</button>
               </div>
               {!song?.videoUrl && loadingState !== 'loading' ? <small>Music video unavailable for this song.</small> : null}
+            </fieldset>
+            <fieldset className="background-control lyric-fx-control">
+              <legend>Lyric FX</legend>
+              <div className="background-options lyric-fx-options">
+                {LYRIC_FX_MODES.map((option) => (
+                  <button
+                    aria-pressed={lyricFxMode === option.key}
+                    className={lyricFxMode === option.key ? 'is-active' : ''}
+                    key={option.key}
+                    onClick={() => selectLyricFx(option.key)}
+                    type="button"
+                  >
+                    {option.label}
+                  </button>
+                ))}
+              </div>
             </fieldset>
             <button className="settings-toggle" onClick={() => setDetailsOpen((open) => !open)} type="button"><SlidersHorizontal aria-hidden="true" /> {detailsOpen ? 'Hide details' : 'Show details'}</button>
             {detailsOpen && <div className="settings-details"><span>{details}</span><label>Note speed <output>{noteSpeed.toFixed(2)}x</output><input aria-label="Visual note speed" max="1.5" min="0.75" onChange={(event) => { const value = Number(event.target.value); setNoteSpeed(value); localStorage.setItem('rhythmNoteSpeed', value) }} step="0.05" type="range" value={noteSpeed} /></label><label>Volume <output>{Math.round(volume * 100)}%</output><input aria-label="Game volume" max="1" min="0" onChange={(event) => { const value = Number(event.target.value); setVolume(value); localStorage.setItem('rhythmVolume', value) }} step="0.05" type="range" value={volume} /></label>{!isHoloboxPortrait ? <span>Space / Esc pauses · R restarts</span> : null}</div>}

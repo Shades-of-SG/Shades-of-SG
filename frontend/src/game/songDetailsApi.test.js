@@ -16,6 +16,8 @@ describe('fetchSongDetails', () => {
     await expect(fetchSongDetails('song-1')).resolves.toMatchObject({
       id: 'song-1',
       title: 'Published Song',
+      transcriptionSegments: [],
+      rhythmKineticLyrics: null,
     })
     expect(fetchMock).toHaveBeenCalledWith(
       expect.stringMatching(/\/songs\/song-1$/),

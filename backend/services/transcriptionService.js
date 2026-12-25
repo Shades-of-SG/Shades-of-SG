@@ -1,6 +1,7 @@
 const { toFile } = require('openai');
 const { getWhisperClient } = require('./whisperClient');
 const { requestOpenAiJson } = require('./openaiJsonService');
+const { resolveDetectedLanguages } = require('../utils/songLanguages');
 const {
     deriveBlocksFromLyrics,
     isPlaceholderLyric,
@@ -547,8 +548,6 @@ async function transcribeMediaBuffer({ fileName, mediaBuffer, mimeType, maxDurat
             ? wordSegments
             : normalizeFallbackSegments(responseBody.segments || [], audioDuration);
 
-    console.log(`[Whisper] Transcribed ${fileName}: words=${Array.isArray(responseBody.words) ? responseBody.words.length : 0}, rawSegments=${Array.isArray(responseBody.segments) ? responseBody.segments.length : 0}, finalBlocks=${segments.length}, mode=${aiBlocks?.length ? 'ai' : 'deterministic'}, duration=${audioDuration ?? 'unknown'}`);
-
     const formattedLyrics = segments.length > 0
         ? segments
             .map(s => s.text.trim())
@@ -556,10 +555,20 @@ async function transcribeMediaBuffer({ fileName, mediaBuffer, mimeType, maxDurat
             .join('\n')
         : formatLyricsDraft(rawLyrics);
 
+    const detected = resolveDetectedLanguages({
+        whisperLanguage: responseBody.language,
+        lyrics: formattedLyrics || rawLyrics,
+    });
+
+    console.log(`[Whisper] Transcribed ${fileName}: words=${Array.isArray(responseBody.words) ? responseBody.words.length : 0}, rawSegments=${Array.isArray(responseBody.segments) ? responseBody.segments.length : 0}, finalBlocks=${segments.length}, mode=${aiBlocks?.length ? 'ai' : 'deterministic'}, lang=${detected.rawLanguage || 'unknown'}, duration=${audioDuration ?? 'unknown'}`);
+
     return {
         lyrics: formattedLyrics,
         rawLyrics,
         segments,
+        detectedLanguage: detected.rawLanguage,
+        detectedLanguages: detected.languages,
+        detectedOtherLanguages: detected.otherLanguages,
         model: process.env.OPENAI_TRANSCRIPTION_MODEL || DEFAULT_TRANSCRIPTION_MODEL,
     };
 }

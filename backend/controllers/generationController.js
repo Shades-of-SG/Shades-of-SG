@@ -6,11 +6,11 @@ const { generateSongCurationDetails } = require('../services/aiCurationPlanner')
 const { generateFrames, generateSingleFrame, normalizeCacheKey } = require('../services/frameGenerator')
 const { assembleVideo } = require('../services/videoAssembler')
 const aiStorageService = require('../services/aiStorageService')
-const { extractAudioFromYouTube, downloadMediaFromUrl } = require('../services/audioExtractionService')
+const { extractAudioFromYouTube, downloadMediaFromUrl, validateYoutubeUrl } = require('../services/audioExtractionService')
 const { analyzeAudioEnergy } = require('../services/audioEnergyService')
 const { transcribeMediaBuffer, syncSongTranscriptionSegments, generateFallbackSegmentsFromLyrics } = require('../services/transcriptionService')
 const { requestOpenAiJson } = require('../services/openaiJsonService')
-const { resolveVisualStyle, normalizeScenePacing } = require('../config/visualStyles')
+const { resolveVisualStyle, normalizeScenePacing, normalizeVideoAspectRatio } = require('../config/visualStyles')
 const {
   findScenarioByTriggerUrl,
   findScenarioByActiveSongId,
@@ -30,6 +30,7 @@ const {
   parseJsonArray,
   propagateChorusBlocks,
 } = require('../utils/sceneBlocks')
+const { hasSongLanguages, resolveDetectedLanguages } = require('../utils/songLanguages')
 
 const activePipelineJobs = new Map()
 const jobGenerationOptions = new Map()
@@ -144,7 +145,7 @@ const cleanupJobFiles = async (jobId) => {
 
 const startGeneration = async (req, res, next) => {
   try {
-    const { songId, scenePacing, visualStyle } = req.body
+    const { songId, scenePacing, visualStyle, videoAspectRatio } = req.body
 
     if (!songId) {
       const error = new Error('Song ID is required.')
@@ -183,6 +184,13 @@ const startGeneration = async (req, res, next) => {
       throw error
     }
 
+    const demoScenario = await findScenarioByActiveSongId(song.id)
+      || (song.sourceYoutubeUrl ? await findScenarioByTriggerUrl(song.sourceYoutubeUrl) : null)
+
+    if (!demoScenario && !song.audioUrl && !song.videoUrl && song.sourceYoutubeUrl) {
+      validateYoutubeUrl(song.sourceYoutubeUrl)
+    }
+
     let job
     try {
       job = await GenerationJob.create({ songId, status: 'QUEUED' })
@@ -196,10 +204,8 @@ const startGeneration = async (req, res, next) => {
 
     const normalizedPacing = normalizeScenePacing(scenePacing)
     const resolvedStyle = visualStyle ? resolveVisualStyle(visualStyle) : resolveVisualStyle(song.theme)
-    jobGenerationOptions.set(job.id, { scenePacing: normalizedPacing, visualStyle: resolvedStyle.key })
-
-    const demoScenario = await findScenarioByActiveSongId(song.id)
-      || (song.sourceYoutubeUrl ? await findScenarioByTriggerUrl(song.sourceYoutubeUrl) : null)
+    const normalizedAspectRatio = normalizeVideoAspectRatio(videoAspectRatio, song.videoAspectRatio || '16:9')
+    jobGenerationOptions.set(job.id, { scenePacing: normalizedPacing, visualStyle: resolvedStyle.key, videoAspectRatio: normalizedAspectRatio })
 
     if (demoScenario) {
       await demoScenario.update({ activeSongId: song.id, activeJobId: job.id })
@@ -208,6 +214,7 @@ const startGeneration = async (req, res, next) => {
     await song.update({
       status: 'GENERATING',
       ...(visualStyle ? { theme: resolvedStyle.theme } : {}),
+      ...(videoAspectRatio ? { videoAspectRatio: normalizedAspectRatio } : {}),
       ...(song.videoUrl === song.audioUrl ? { videoUrl: null, videoPublicId: null } : {})
     })
     if (process.env.NODE_ENV !== 'test') {
@@ -393,6 +400,7 @@ const runGenerationPipeline = async (jobId) => {
         console.log(`[Phase 1: Initialization] Transcribing audio via Whisper API...`)
         let transcriptionSegments = []
         let extractedLyrics = ''
+        let detectedLanguageResult = null
         let treatedAsInstrumental = false
         const existingLyrics = (song.rawLyrics || song.lyrics || '').trim()
         const hasRealLyrics = Boolean(existingLyrics && !isInstrumentalPlaceholderText(existingLyrics))
@@ -409,6 +417,20 @@ const runGenerationPipeline = async (jobId) => {
           if (transcriptionSegments.length === 0 && !hasRealLyrics) {
             treatedAsInstrumental = true
           } else {
+            const providedLanguages = Array.isArray(transcription.detectedLanguages) ? transcription.detectedLanguages : []
+            const providedOtherLanguages = Array.isArray(transcription.detectedOtherLanguages) ? transcription.detectedOtherLanguages : []
+            if (providedLanguages.length > 0 || providedOtherLanguages.length > 0) {
+              detectedLanguageResult = {
+                languages: providedLanguages,
+                otherLanguages: providedOtherLanguages,
+                rawLanguage: transcription.detectedLanguage || providedLanguages[0] || providedOtherLanguages[0] || null,
+              }
+            } else {
+              detectedLanguageResult = resolveDetectedLanguages({
+                whisperLanguage: transcription.detectedLanguage,
+                lyrics: extractedLyrics,
+              })
+            }
             console.log(`[Phase 1: Initialization] Saved ${transcriptionSegments.length} segments via Whisper API.`)
           }
         } catch (whisperErr) {
@@ -418,6 +440,7 @@ const runGenerationPipeline = async (jobId) => {
             console.log(`[Phase 1 Fallback] Generating timed transcription segments from existing song lyrics...`)
             transcriptionSegments = generateFallbackSegmentsFromLyrics(existingLyrics, resolvedDuration || 30)
             extractedLyrics = existingLyrics
+            detectedLanguageResult = resolveDetectedLanguages({ lyrics: extractedLyrics })
           } else if (isNoVocalsError) {
             treatedAsInstrumental = true
           } else {
@@ -433,9 +456,18 @@ const runGenerationPipeline = async (jobId) => {
             lyrics: '[Instrumental]',
           })
         } else {
+          await song.reload()
+          const shouldSetLanguage = !hasSongLanguages(song)
+            && detectedLanguageResult
+            && (detectedLanguageResult.languages.length > 0 || detectedLanguageResult.otherLanguages.length > 0)
           await song.update({
             transcriptionSegments,
-            ...(extractedLyrics ? { lyrics: extractedLyrics, rawLyrics: song.rawLyrics || extractedLyrics } : {})
+            ...(extractedLyrics ? { lyrics: extractedLyrics, rawLyrics: song.rawLyrics || extractedLyrics } : {}),
+            ...(shouldSetLanguage ? {
+              languages: detectedLanguageResult.languages,
+              otherLanguages: detectedLanguageResult.otherLanguages,
+              ...(!song.language && detectedLanguageResult.rawLanguage ? { language: detectedLanguageResult.rawLanguage } : {}),
+            } : {}),
           })
         }
       } finally {
@@ -762,7 +794,8 @@ const regenerateFrame = async (req, res, next) => {
     }
 
     console.log(`[Regenerate] Generating high-quality frame for ${frameId}...`);
-    const finalImageUrl = await generateSingleFrame(prompt);
+    const parentSong = segment.songId ? await Song.findByPk(segment.songId, { attributes: ['id', 'videoAspectRatio'] }) : null;
+    const finalImageUrl = await generateSingleFrame(prompt, { aspectRatio: parentSong?.videoAspectRatio });
 
     frame.imageUrl = finalImageUrl;
     await frame.save();
@@ -1097,7 +1130,7 @@ const editFrameAdvanced = async (req, res, next) => {
     // 1. Find the target SceneSegment (and its GeneratedFrames) and verify creator ownership via parent Song
     const segment = await SceneSegment.findByPk(id, {
       include: [
-        { model: Song, as: 'song', attributes: ['id', 'creatorId'] },
+        { model: Song, as: 'song', attributes: ['id', 'creatorId', 'videoAspectRatio'] },
         { model: GeneratedFrame, as: 'generatedFrames', separate: true, order: [['frameOrder', 'ASC']] },
       ],
     })
@@ -1151,7 +1184,7 @@ const editFrameAdvanced = async (req, res, next) => {
         newImageUrl = presetMedia.imageUrl
       } else {
         console.log(`[editFrameAdvanced] Visual prompt changed or forced. Generating new frame for ${id}...`)
-        newImageUrl = await generateSingleFrame(segment.visualPrompt)
+        newImageUrl = await generateSingleFrame(segment.visualPrompt, { aspectRatio: segment.song?.videoAspectRatio })
       }
 
       if (segment.generatedFrames && segment.generatedFrames.length > 0) {

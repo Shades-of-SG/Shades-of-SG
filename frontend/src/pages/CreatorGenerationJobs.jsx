@@ -28,6 +28,11 @@ const SCENE_PACING_OPTIONS = [
   { value: 'dynamic', label: 'Dynamic (3–6s)', hint: 'Balanced music-video pacing (~1–2 lyric lines per scene).' },
   { value: 'line_by_line', label: 'Line-by-Line (1 line / frame)', hint: 'One complete lyric line per frame for fastest cuts and stronger chorus cache hits.' },
 ]
+const VIDEO_ASPECT_RATIO_OPTIONS = [
+  { value: '1:1', label: 'Holobox Stage (1:1)', hint: '1024×1024 frames → 720×720 video. Matches the top-60% Holobox display (1080×1152, ~6% trim vs ~47% on 16:9).' },
+  { value: '16:9', label: 'Widescreen (16:9)', hint: '1792×1024 frames → 960×540 video. Classic desktop and YouTube widescreen framing.' },
+  { value: '9:16', label: 'Vertical (9:16)', hint: '1024×1792 frames → 540×960 video. Full-height portrait display framing.' },
+]
 
 export default function CreatorGenerationJobs() {
   const navigate = useNavigate()
@@ -54,6 +59,7 @@ export default function CreatorGenerationJobs() {
   const [audioFile, setAudioFile] = useState(null)
   const [visualStyle, setVisualStyle] = useState('auto')
   const [scenePacing, setScenePacing] = useState('dynamic')
+  const [videoAspectRatio, setVideoAspectRatio] = useState('1:1')
 
   // Track Details
   const [formData, setFormData] = useState({ title: '', artist: '' })
@@ -145,6 +151,7 @@ export default function CreatorGenerationJobs() {
         formDataObj.append('lyrics', 'Instrumental / AI Transcribed')
         formDataObj.append('theme', selectedStyle.theme)
         formDataObj.append('description', 'AI Generated')
+        formDataObj.append('videoAspectRatio', videoAspectRatio)
         formDataObj.append('audioFile', audioFile)
 
         const songRes = await fetch(`${API_URL}/songs`, {
@@ -168,6 +175,7 @@ export default function CreatorGenerationJobs() {
             lyrics: 'Instrumental / AI Transcribed',
             theme: selectedStyle.theme,
             description: 'AI Generated',
+            videoAspectRatio,
             youtubeUrl: youtubeLink,
           }),
         })
@@ -183,7 +191,7 @@ export default function CreatorGenerationJobs() {
       const genRes = await fetch(`${API_URL}/generation/start`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...authHeader },
-        body: JSON.stringify({ songId, visualStyle, scenePacing }),
+        body: JSON.stringify({ songId, visualStyle, scenePacing, videoAspectRatio }),
       })
       const genContentType = genRes.headers.get("content-type")
       if (!genContentType || !genContentType.includes("application/json")) {
@@ -198,6 +206,7 @@ export default function CreatorGenerationJobs() {
       setAudioFile(null)
       setVisualStyle('auto')
       setScenePacing('dynamic')
+      setVideoAspectRatio('1:1')
 
       await refreshJobs()
 
@@ -311,6 +320,9 @@ export default function CreatorGenerationJobs() {
                   type="url"
                   value={youtubeLink}
                 />
+                <p className="cgj-field-hint">
+                  Standard videos up to 8 minutes only. Livestreams, premieres, and playlists are not supported.
+                </p>
               </label>
             ) : (
               <label className="studio-field">
@@ -407,7 +419,33 @@ export default function CreatorGenerationJobs() {
               </p>
             </div>
 
-            {/* 6. Generation Trigger */}
+            {/* 6. Video Aspect Ratio Chips */}
+            <div className="studio-field">
+              <span>Display Format / Aspect Ratio</span>
+              <div className="cgj-source-row" role="radiogroup" aria-label="Video Aspect Ratio">
+                {VIDEO_ASPECT_RATIO_OPTIONS.map((option) => (
+                  <label
+                    className={`studio-option-chip ${videoAspectRatio === option.value ? 'is-selected' : ''}`}
+                    key={option.value}
+                  >
+                    <input
+                      checked={videoAspectRatio === option.value}
+                      className="sr-only"
+                      name="videoAspectRatio"
+                      onChange={() => setVideoAspectRatio(option.value)}
+                      type="radio"
+                      value={option.value}
+                    />
+                    {option.label}
+                  </label>
+                ))}
+              </div>
+              <p className="cgj-field-hint">
+                {(VIDEO_ASPECT_RATIO_OPTIONS.find((opt) => opt.value === videoAspectRatio) || VIDEO_ASPECT_RATIO_OPTIONS[0]).hint}
+              </p>
+            </div>
+
+            {/* 7. Generation Trigger */}
             <button
               className="studio-button studio-button--primary cgj-submit-btn"
               disabled={isStartingJob}
@@ -463,6 +501,9 @@ export default function CreatorGenerationJobs() {
                     <h3>{job.song?.title || job.Song?.title || 'Unknown Song'}</h3>
                     <p className="cgj-artist">{job.song?.artist || job.Song?.artist || 'Unknown Artist'}</p>
                     <GenerationStatusBadge status={job.status} />
+                    {job.status.toLowerCase() === 'failed' && job.errorMessage && (
+                      <p className="cgj-job-error" role="alert">{job.errorMessage}</p>
+                    )}
                     {job.status.toLowerCase() === 'processing' && (
                       <div className="dashboard-song-progress cgj-progress">
                         <div className="progress-track"><span style={{ width: `${job.progress || 0}%` }} /></div>

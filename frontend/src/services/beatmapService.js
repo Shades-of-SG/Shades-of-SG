@@ -33,11 +33,19 @@ export async function getBeatmap(songId, difficulty, { preview = false, signal, 
   return normalizeClientBeatmap(payload)
 }
 
-export async function getBeatmapSummary(songId, { signal, token } = {}) {
+export async function getBeatmapOverview(songId, { signal, token } = {}) {
   const headers = token ? { Authorization: `Bearer ${token}` } : undefined
   const response = await fetch(`${API_URL}/songs/${encodeURIComponent(songId)}/beatmaps`, { headers, signal })
   const payload = await readResponse(response, 'Beatmap status could not be loaded.')
-  return payload.beatmaps || []
+  return {
+    beatmaps: payload.beatmaps || [],
+    kineticLyrics: payload.kineticLyrics || null,
+  }
+}
+
+export async function getBeatmapSummary(songId, { signal, token } = {}) {
+  const overview = await getBeatmapOverview(songId, { signal, token })
+  return overview.beatmaps
 }
 
 export async function generateBeatmap(songId, difficulty, token, mode = 'AI') {
@@ -49,13 +57,24 @@ export async function generateBeatmap(songId, difficulty, token, mode = 'AI') {
   return readResponse(response, 'Beatmap generation failed.')
 }
 
-export async function generateAllBeatmaps(songId, token, mode = 'AI') {
+export async function generateAllBeatmaps(songId, token, mode = 'AI', options = {}) {
+  const body = { mode }
+  if (options?.vibe) body.vibe = options.vibe
   const response = await fetch(`${API_URL}/songs/${encodeURIComponent(songId)}/beatmaps/generate-all`, {
-    body: JSON.stringify({ mode }), headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, method: 'POST',
+    body: JSON.stringify(body), headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, method: 'POST',
   })
   const payload = await readResponse(response, 'Beatmap generation failed.')
   if (response.status === 207) throw new Error(payload.message || 'Some beatmaps could not be generated.')
   return payload
+}
+
+export async function generateKineticLyrics(songId, token, vibe = 'auto') {
+  const response = await fetch(`${API_URL}/songs/${encodeURIComponent(songId)}/beatmaps/kinetic-lyrics/generate`, {
+    body: JSON.stringify({ vibe }),
+    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+    method: 'POST',
+  })
+  return readResponse(response, 'Lyric FX generation failed.')
 }
 
 async function creatorMutation(songId, difficulty, action, token, options = {}) {

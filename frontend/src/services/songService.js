@@ -74,9 +74,13 @@ export function publishSong(songId, token) {
   return request(`/songs/${encodeURIComponent(songId)}/publish`, { method: 'PUT', token }).then((data) => data.song)
 }
 
-export function startGeneration(songId, token) {
+export function startGeneration(songId, token, options = {}) {
+  const body = { songId }
+  if (options?.visualStyle) body.visualStyle = options.visualStyle
+  if (options?.scenePacing) body.scenePacing = options.scenePacing
+  if (options?.videoAspectRatio) body.videoAspectRatio = options.videoAspectRatio
   return request('/generation/start', {
-    body: JSON.stringify({ songId }), headers: { 'Content-Type': 'application/json' }, method: 'POST', token,
+    body: JSON.stringify(body), headers: { 'Content-Type': 'application/json' }, method: 'POST', token,
   }).then((data) => data.data)
 }
 

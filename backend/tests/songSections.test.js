@@ -113,3 +113,33 @@ test('existing section records expose labelled lyrics in every creator song deta
   expect(listing.status).toBe(200)
   expect(listing.body.songs.find((item) => item.id === song.id).rawLyrics).toBe('[Verse 1]\nOpening line')
 })
+
+test('transcription persists detected languages when empty without overwriting creator selections', async () => {
+  await song.update({ language: null, languages: [], otherLanguages: [], sectionRecommendations: null, sectionRecommendationsConfirmedAt: null })
+  const autoDetected = await request(app).post('/api/transcriptions/lyrics').set(auth()).send({
+    fileName: 'song.mp3', includeSectionRecommendations: true, mediaBase64: 'dGVzdA==',
+    mimeType: 'audio/mpeg', songId: song.id,
+  })
+
+  expect(autoDetected.status).toBe(200)
+  expect(autoDetected.body).toMatchObject({
+    detectedLanguage: 'English',
+    detectedLanguages: ['English'],
+    detectedOtherLanguages: [],
+  })
+  await song.reload()
+  expect(song.languages).toEqual(['English'])
+  expect(song.language).toBe('English')
+
+  await song.update({ language: 'Malay', languages: ['Malay'], otherLanguages: ['Hokkien'] })
+  const preserved = await request(app).post('/api/transcriptions/lyrics').set(auth()).send({
+    fileName: 'song.mp3', includeSectionRecommendations: false, mediaBase64: 'dGVzdA==',
+    mimeType: 'audio/mpeg', songId: song.id,
+  })
+  expect(preserved.status).toBe(200)
+  expect(preserved.body.detectedLanguages).toEqual(['English'])
+  await song.reload()
+  expect(song.languages).toEqual(['Malay'])
+  expect(song.otherLanguages).toEqual(['Hokkien'])
+  expect(song.language).toBe('Malay')
+})

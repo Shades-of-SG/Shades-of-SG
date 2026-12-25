@@ -21,6 +21,7 @@ export default function SongInformationCard({
   coverFileName,
   descriptionLength,
   formData,
+  languageAutoHint,
   onAudioFileChange,
   onAudioFileClear,
   onCoverImageChange,
@@ -98,6 +99,7 @@ export default function SongInformationCard({
         <div className="studio-form-column studio-form-column--right">
           <CoverImageUpload coverFileName={coverFileName} coverImageUrl={coverImageUrl} onChange={onCoverImageChange} onClear={onCoverImageClear} />
           <LanguageSelector
+            autoSelectedHint={languageAutoHint}
             onOtherLanguageChange={onOtherLanguageChange}
             onToggleLanguage={onLanguageToggle}
             otherLanguage={formData.otherLanguage}

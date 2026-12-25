@@ -1,0 +1,1 @@
+ALTER TABLE songs ADD COLUMN IF NOT EXISTS video_aspect_ratio VARCHAR(16);

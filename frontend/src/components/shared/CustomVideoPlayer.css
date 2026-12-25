@@ -16,6 +16,22 @@
   background: #000;
 }
 
+.custom-video-player__stage[data-aspect-ratio='1:1'] {
+  aspect-ratio: 1 / 1;
+  margin-inline: auto;
+  max-height: min(72dvh, 680px);
+  max-width: 100%;
+  width: auto;
+}
+
+.custom-video-player__stage[data-aspect-ratio='9:16'] {
+  aspect-ratio: 9 / 16;
+  margin-inline: auto;
+  max-height: min(72dvh, 680px);
+  max-width: 100%;
+  width: auto;
+}
+
 .custom-video-player__video {
   display: block;
   width: 100%;
@@ -24,6 +40,14 @@
   object-fit: contain;
   cursor: pointer;
   background: #000;
+}
+
+.custom-video-player__video[data-aspect-ratio='1:1'] {
+  aspect-ratio: 1 / 1;
+}
+
+.custom-video-player__video[data-aspect-ratio='9:16'] {
+  aspect-ratio: 9 / 16;
 }
 
 .custom-video-player__video.is-fullscreen {

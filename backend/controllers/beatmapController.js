@@ -1,9 +1,21 @@
 const { Op } = require('sequelize')
-const { RhythmBeatmap, Song, sequelize } = require('../models')
+const { RhythmBeatmap, SceneSegment, Song, sequelize } = require('../models')
 const { DIFFICULTIES } = require('../config/rhythm')
 const beatmapGenerator = require('../services/beatmapGenerator')
 const { generateFallbackBeatmap } = require('../services/fallbackBeatmapGenerator')
-const { findScenarioByActiveSongId, cloneDemoBeatmap } = require('../services/demoScenarioService')
+const kineticLyricsGenerator = require('../services/kineticLyricsGenerator')
+const {
+  buildFallbackKineticScript,
+  computeTranscriptHash,
+  extractVocalLines,
+  normalizeVibe,
+  summarizeKineticLyrics,
+} = kineticLyricsGenerator
+const {
+  cloneDemoBeatmap,
+  cloneDemoKineticLyrics,
+  findScenarioByActiveSongId,
+} = require('../services/demoScenarioService')
 
 const activeGenerations = new Set()
 
@@ -88,7 +100,10 @@ async function listBeatmaps(req, res, next) {
       where: { songId: access.song.id, ...(!access.isOwner ? { status: 'PUBLISHED' } : {}) },
       order: [['version', 'DESC']],
     })
-    return res.json({ beatmaps: DIFFICULTIES.map((difficulty) => difficultySummary(difficulty, rows.filter((row) => row.difficulty === difficulty), access.isOwner)) })
+    return res.json({
+      beatmaps: DIFFICULTIES.map((difficulty) => difficultySummary(difficulty, rows.filter((row) => row.difficulty === difficulty), access.isOwner)),
+      kineticLyrics: summarizeKineticLyrics(access.song.rhythmKineticLyrics, access.song.transcriptionSegments),
+    })
   } catch (error) { return next(error) }
 }
 
@@ -155,12 +170,99 @@ async function generateStoredBeatmap(req, res, next) {
   }
 }
 
+async function generateKineticForSong(song, { vibe = 'auto', allowAi = true } = {}) {
+  const demoScenario = await findScenarioByActiveSongId(song.id)
+  const demoSnap = demoScenario?.snapshot?.song?.rhythmKineticLyrics
+  if (demoSnap && (vibe === 'auto' || vibe === demoSnap.vibe || vibe === demoSnap.resolvedVibe)) {
+    const cloned = await cloneDemoKineticLyrics(demoScenario, song)
+    if (cloned) {
+      return {
+        kineticLyrics: cloned,
+        summary: summarizeKineticLyrics(cloned, song.transcriptionSegments),
+        fallbackUsed: cloned.source !== 'AI',
+        preservedExisting: false,
+        demoCloned: true,
+      }
+    }
+  }
+
+  const hasExistingAi = song.rhythmKineticLyrics?.source === 'AI'
+  const hasTranscription = Array.isArray(song.transcriptionSegments) && song.transcriptionSegments.length > 0
+  const sceneSegments = hasTranscription
+    ? null
+    : await SceneSegment.findAll({
+      where: { songId: song.id },
+      order: [['startTime', 'ASC']],
+      attributes: ['startTime', 'endTime', 'lyrics', 'blocks'],
+    })
+
+  if (!allowAi) {
+    if (hasExistingAi) {
+      return {
+        kineticLyrics: song.rhythmKineticLyrics,
+        summary: summarizeKineticLyrics(song.rhythmKineticLyrics, song.transcriptionSegments),
+        fallbackUsed: false,
+        preservedExisting: true,
+      }
+    }
+    const lines = extractVocalLines(song, sceneSegments)
+    const transcriptHash = computeTranscriptHash(hasTranscription ? song.transcriptionSegments : lines)
+    const fallback = buildFallbackKineticScript({ song, lines, vibe, transcriptHash })
+    await song.update({ rhythmKineticLyrics: fallback })
+    return {
+      kineticLyrics: fallback,
+      summary: summarizeKineticLyrics(fallback, song.transcriptionSegments),
+      fallbackUsed: true,
+      preservedExisting: false,
+    }
+  }
+
+  const result = await kineticLyricsGenerator.generateKineticLyrics(song, { vibe, sceneSegments })
+  if (result.fallbackUsed && result.aiError && hasExistingAi) {
+    return {
+      kineticLyrics: song.rhythmKineticLyrics,
+      summary: summarizeKineticLyrics(song.rhythmKineticLyrics, song.transcriptionSegments),
+      fallbackUsed: true,
+      preservedExisting: true,
+      warning: 'AI regeneration failed; existing AI Lyric FX was preserved.',
+    }
+  }
+
+  await song.update({ rhythmKineticLyrics: result.kineticLyrics })
+  return {
+    kineticLyrics: result.kineticLyrics,
+    summary: summarizeKineticLyrics(result.kineticLyrics, song.transcriptionSegments),
+    fallbackUsed: result.fallbackUsed,
+    preservedExisting: false,
+  }
+}
+
+async function generateKineticLyricsHandler(req, res, next) {
+  try {
+    const vibe = normalizeVibe(req.body?.vibe)
+    if (!vibe) return res.status(400).json({ message: 'vibe must be auto, minimal_tiktok, hero_3d_edit, or nightcore_glow' })
+    const song = await ownedPlayableSong(req, res)
+    if (!song) return undefined
+    const result = await generateKineticForSong(song, { vibe, allowAi: true })
+    return res.status(201).json({
+      kineticLyrics: result.kineticLyrics,
+      summary: result.summary,
+      fallbackUsed: result.fallbackUsed,
+      preservedExisting: result.preservedExisting,
+      ...(result.warning ? { warning: result.warning } : {}),
+    })
+  } catch (error) { return next(error) }
+}
+
 async function generateAllBeatmaps(req, res, next) {
   try {
     const song = await ownedPlayableSong(req, res)
     if (!song) return undefined
     const mode = String(req.body?.mode || 'AI').toUpperCase()
+    const vibe = normalizeVibe(req.body?.vibe)
+    const shouldGenerateKinetic = req.body?.generateKineticLyrics !== false
     if (!['AI', 'BASIC'].includes(mode)) return res.status(400).json({ message: 'mode must be AI or BASIC' })
+    if (!vibe) return res.status(400).json({ message: 'vibe must be auto, minimal_tiktok, hero_3d_edit, or nightcore_glow' })
 
     // SQLite uses one write connection in local development. Running three
     // transactions concurrently makes them collide, so generate each distinct
@@ -173,9 +275,22 @@ async function generateAllBeatmaps(req, res, next) {
         settled.push({ reason: error, status: 'rejected' })
       }
     }
+    let kineticResult = null
+    if (shouldGenerateKinetic) {
+      try {
+        kineticResult = await generateKineticForSong(song, { vibe, allowAi: mode !== 'BASIC' })
+      } catch (error) {
+        console.warn(`[beatmapController] Kinetic lyrics generation failed during generate-all: ${error.message}`)
+      }
+    }
     const beatmaps = settled.filter((result) => result.status === 'fulfilled').map((result) => publicBeatmap(result.value))
     const failed = settled.flatMap((result, index) => result.status === 'rejected' ? [DIFFICULTIES[index]] : [])
-    return res.status(failed.length ? 207 : 201).json({ beatmaps, failed, message: failed.length ? `Generation failed for: ${failed.join(', ')}` : 'All beatmap drafts generated.' })
+    return res.status(failed.length ? 207 : 201).json({
+      beatmaps,
+      failed,
+      kineticLyrics: kineticResult?.summary || summarizeKineticLyrics(song.rhythmKineticLyrics, song.transcriptionSegments),
+      message: failed.length ? `Generation failed for: ${failed.join(', ')}` : 'All beatmap drafts generated.',
+    })
   } catch (error) { return next(error) }
 }
 
@@ -241,4 +356,4 @@ async function deleteDraftBeatmap(req, res, next) {
   } catch (error) { return next(error) }
 }
 
-module.exports = { deleteDraftBeatmap, generateAllBeatmaps, generateForSong, generateStoredBeatmap, getBeatmap, listBeatmaps, previewBeatmap, publishBeatmap, unpublishBeatmap, updateDraftSettings }
+module.exports = { deleteDraftBeatmap, generateAllBeatmaps, generateForSong, generateKineticLyricsHandler, generateStoredBeatmap, getBeatmap, listBeatmaps, previewBeatmap, publishBeatmap, unpublishBeatmap, updateDraftSettings }

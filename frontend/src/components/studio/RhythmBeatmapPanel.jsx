@@ -1,11 +1,28 @@
-import { Music4, Play, Sparkles, Trash2, Upload, VolumeX } from 'lucide-react'
+import { Music4, Play, Sparkles, Trash2, Upload, VolumeX, Wand2 } from 'lucide-react'
 import { Link } from 'react-router-dom'
-import { useCallback, useEffect, useMemo, useState } from 'react'
-import { deleteBeatmapDraft, generateAllBeatmaps, getBeatmapSummary, publishBeatmap, saveBeatmapSettings, unpublishBeatmap } from '../../services/beatmapService'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  deleteBeatmapDraft,
+  generateAllBeatmaps,
+  generateKineticLyrics,
+  getBeatmapOverview,
+  publishBeatmap,
+  saveBeatmapSettings,
+  unpublishBeatmap,
+} from '../../services/beatmapService'
 
 const DIFFICULTIES = ['EASY', 'MEDIUM', 'HARD']
 const EMPTY = DIFFICULTIES.map((difficulty) => ({ difficulty, bpm: null, draft: null, failed: null, generatedAt: null, generationSource: null, holdNoteCount: 0, noteCount: 0, offsetMs: 0, published: null, status: 'NOT_CREATED', version: 0 }))
 const STATUS_LABELS = { DRAFT: 'Draft', FAILED: 'Failed', GENERATING: 'Generating', NOT_CREATED: 'Not created', PUBLISHED: 'Published' }
+
+const KINETIC_VIBES = [
+  { key: 'auto', label: 'Auto (AI Picks)', description: 'Blends styles to match song energy' },
+  { key: 'minimal_tiktok', label: 'Minimal TikTok', description: 'Tall condensed build-ups & drop flashes' },
+  { key: 'hero_3d_edit', label: '3D Metallic Edit', description: 'Giant translucent 3D words & glass shatter' },
+  { key: 'nightcore_glow', label: 'Nightcore Glow', description: 'Neon bursts, glitch hits & floating embers' },
+]
+
+const VIBE_LABELS = Object.fromEntries(KINETIC_VIBES.map((item) => [item.key, item.label]))
 
 function formatDate(value) {
   if (!value) return 'Never'
@@ -17,18 +34,38 @@ export default function RhythmBeatmapPanel({ songId, songStatus = 'DRAFT', token
   const [beatmaps, setBeatmaps] = useState(EMPTY)
   const [selectedDifficulty, setSelectedDifficulty] = useState('MEDIUM')
   const [offsets, setOffsets] = useState({})
+  const [kineticSummary, setKineticSummary] = useState(null)
+  const [selectedVibe, setSelectedVibe] = useState('auto')
+  const [kineticWarning, setKineticWarning] = useState('')
+  const vibeInitializedRef = useRef(false)
   const [loading, setLoading] = useState(Boolean(songId))
   const [activeRequest, setActiveRequest] = useState('')
   const [error, setError] = useState('')
   const [message, setMessage] = useState('')
 
   const refresh = useCallback(async (signal) => {
-    if (!songId) { setBeatmaps(EMPTY); setLoading(false); return }
-    const rows = await getBeatmapSummary(songId, { signal, token })
+    if (!songId) {
+      setBeatmaps(EMPTY)
+      setKineticSummary(null)
+      setLoading(false)
+      return
+    }
+    const overview = await getBeatmapOverview(songId, { signal, token })
+    const rows = Array.isArray(overview) ? overview : (overview?.beatmaps || [])
+    const nextKinetic = Array.isArray(overview) ? null : (overview?.kineticLyrics || null)
     const normalized = DIFFICULTIES.map((difficulty) => rows.find((row) => row.difficulty === difficulty) || EMPTY.find((row) => row.difficulty === difficulty))
     setBeatmaps(normalized)
+    setKineticSummary(nextKinetic)
+    if (!vibeInitializedRef.current && nextKinetic?.vibe) {
+      setSelectedVibe(nextKinetic.vibe)
+      vibeInitializedRef.current = true
+    }
     setOffsets((current) => Object.fromEntries(normalized.map((row) => [row.difficulty, current[row.difficulty] ?? row.draft?.offsetMs ?? 0])))
   }, [songId, token])
+
+  useEffect(() => {
+    vibeInitializedRef.current = false
+  }, [songId])
 
   useEffect(() => {
     const controller = new AbortController()
@@ -45,23 +82,43 @@ export default function RhythmBeatmapPanel({ songId, songStatus = 'DRAFT', token
   const busy = Boolean(activeRequest)
   const draftOffset = offsets[selectedDifficulty] ?? selected.draft?.offsetMs ?? 0
 
-  async function perform(label, action) {
+  async function perform(label, action, successMessage = 'Beatmap status updated.') {
     if (!songId || busy) return
-    setActiveRequest(label); setError(''); setMessage('')
-    try { await action(); await refresh(); setMessage('Beatmap status updated.') }
-    catch (nextError) { setError(nextError.message); await refresh().catch(() => {}) }
-    finally { setActiveRequest('') }
+    setActiveRequest(label); setError(''); setMessage(''); setKineticWarning('')
+    try {
+      const result = await action()
+      await refresh()
+      if (result?.preservedExisting && result?.warning) {
+        setKineticWarning(result.warning)
+      } else {
+        setMessage(successMessage)
+      }
+    } catch (nextError) {
+      setError(nextError.message)
+      await refresh().catch(() => {})
+    } finally {
+      setActiveRequest('')
+    }
   }
 
   function saveOffset(offsetMs = draftOffset) {
     return perform(`${selectedDifficulty}:SETTINGS`, () => saveBeatmapSettings(songId, selectedDifficulty, offsetMs, token))
   }
 
+  const kineticStatusLine = useMemo(() => {
+    if (!kineticSummary) {
+      return 'Auto fallback active until AI Lyric FX is generated.'
+    }
+    const sourceLabel = kineticSummary.source === 'AI' ? 'AI' : 'Auto fallback'
+    const vibeLabel = VIBE_LABELS[kineticSummary.resolvedVibe] || kineticSummary.resolvedVibe || 'Auto'
+    return `${sourceLabel} · ${vibeLabel} · ${kineticSummary.cueCount || 0} cues · ${kineticSummary.vfxCount || 0} VFX`
+  }, [kineticSummary])
+
   return (
     <section className="studio-card studio-beatmap-panel" aria-labelledby="rhythm-beatmap-title">
       <header className="studio-card__header studio-card__header--spread">
         <div className="studio-card__title"><Music4 aria-hidden="true" /><div><h2 id="rhythm-beatmap-title">Rhythm Game</h2><p>Create an optional interactive beatmap for this song.</p></div></div>
-        <button className="studio-button studio-button--secondary" disabled={!songId || busy} onClick={() => perform('ALL', () => generateAllBeatmaps(songId, token, 'AI'))} type="button"><Sparkles aria-hidden="true" /> {activeRequest === 'ALL' ? 'Generating all…' : 'Generate All'}</button>
+        <button className="studio-button studio-button--secondary" disabled={!songId || busy} onClick={() => perform('ALL', () => generateAllBeatmaps(songId, token, 'AI', { vibe: selectedVibe }))} type="button"><Sparkles aria-hidden="true" /> {activeRequest === 'ALL' ? 'Generating all…' : 'Generate All'}</button>
       </header>
 
       {!songId ? <p className="studio-beatmap-panel__notice">Save this song draft before creating its optional rhythm game.</p> : null}
@@ -69,6 +126,7 @@ export default function RhythmBeatmapPanel({ songId, songStatus = 'DRAFT', token
       {!loading && beatmaps.some((row) => row.published) && songStatus !== 'PUBLISHED' ? <p className="studio-beatmap-panel__notice">Published beatmaps remain private until this song is fully published.</p> : null}
       {loading ? <p role="status">Loading beatmap status…</p> : null}
       {error ? <div className="studio-beatmap-panel__error" role="alert"><strong>Beatmap action could not be completed.</strong><span>{error}</span></div> : null}
+      {kineticWarning ? <p className="studio-beatmap-panel__warning" role="status">{kineticWarning}</p> : null}
       {message ? <p className="studio-beatmap-panel__success" role="status">{message}</p> : null}
 
       <div className="studio-beatmap-difficulties" aria-label="Beatmap difficulty" role="tablist">
@@ -102,6 +160,61 @@ export default function RhythmBeatmapPanel({ songId, songStatus = 'DRAFT', token
         {selected.published ? <button className="studio-button studio-button--secondary" disabled={busy} onClick={() => perform(`${selectedDifficulty}:UNPUBLISH`, () => unpublishBeatmap(songId, selectedDifficulty, token))} type="button">Unpublish beatmap</button> : null}
         {(selected.draft || selected.failed) ? <button className="studio-button studio-button--danger" disabled={busy} onClick={() => perform(`${selectedDifficulty}:DELETE`, () => deleteBeatmapDraft(songId, selectedDifficulty, token))} type="button"><Trash2 aria-hidden="true" /> Delete draft</button> : null}
       </div>
+
+      <section className="studio-kinetic-section" aria-labelledby="kinetic-lyric-fx-title">
+        <div className="studio-kinetic-section__header">
+          <div>
+            <h3 id="kinetic-lyric-fx-title">Kinetic Lyric FX</h3>
+            <p>Choreograph osu! &amp; TikTok-style lyrics and effects behind the rhythm lanes.</p>
+          </div>
+          <button
+            className="studio-button studio-button--secondary"
+            disabled={!songId || busy}
+            onClick={() => perform(
+              'KINETIC',
+              () => generateKineticLyrics(songId, token, selectedVibe),
+              'Kinetic Lyric FX updated.',
+            )}
+            type="button"
+          >
+            <Wand2 aria-hidden="true" />{' '}
+            {activeRequest === 'KINETIC'
+              ? 'Generating FX…'
+              : kineticSummary
+                ? 'Regenerate Lyric FX'
+                : 'Generate Lyric FX'}
+          </button>
+        </div>
+
+        <div aria-label="Lyric FX vibe" className="studio-kinetic-vibes" role="radiogroup">
+          {KINETIC_VIBES.map((vibe) => {
+            const isSelected = selectedVibe === vibe.key
+            return (
+              <button
+                aria-checked={isSelected}
+                className={isSelected ? 'is-selected' : ''}
+                disabled={busy}
+                key={vibe.key}
+                onClick={() => setSelectedVibe(vibe.key)}
+                role="radio"
+                type="button"
+              >
+                <strong>{vibe.label}</strong>
+                <span>{vibe.description}</span>
+              </button>
+            )
+          })}
+        </div>
+
+        <div className="studio-kinetic-meta">
+          <span>{kineticStatusLine}</span>
+          {kineticSummary?.isStale ? (
+            <strong className="studio-kinetic-stale">
+              Lyrics changed — regenerate Lyric FX to update AI effects.
+            </strong>
+          ) : null}
+        </div>
+      </section>
     </section>
   )
 }

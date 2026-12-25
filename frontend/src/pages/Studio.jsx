@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useLocation, useNavigate, useParams } from 'react-router-dom'
 import LyricsCard from '../components/studio/LyricsCard'
 import LivePreviewCard from '../components/studio/LivePreviewCard'
@@ -13,6 +13,7 @@ import RhythmBeatmapPanel from '../components/studio/RhythmBeatmapPanel'
 import { useAuth } from '../context/AuthContext'
 import { API_URL } from '../services/apiConfig'
 import { createDraft, getCreatorSong, getPublishReadiness, importYouTubeAudio, publishSong, saveSongSections, startGeneration, updateDraft, uploadAudio, uploadCover, uploadVideo } from '../services/songService'
+import { resolveSongLanguages } from '../utils/songLanguages'
 
 const emptyForm = { artist: '', description: '', otherLanguage: '', theme: '', title: '', youtubeLink: '' }
 
@@ -70,7 +71,9 @@ export default function Studio() {
   const [songId, setSongId] = useState(routeSongId || '')
   const [song, setSong] = useState(null)
   const [formData, setFormData] = useState(emptyForm)
-  const [selectedLanguages, setSelectedLanguages] = useState([])
+  const [selectedLanguages, setSelectedLanguages] = useState(routeSongId ? [] : ['English'])
+  const [languageAutoReason, setLanguageAutoReason] = useState(routeSongId ? null : 'default')
+  const languageAutoReasonRef = useRef(routeSongId ? null : 'default')
   const [selectedMoods, setSelectedMoods] = useState([])
   const [lyrics, setLyrics] = useState('')
   const [coverImageUrl, setCoverImageUrl] = useState('')
@@ -99,6 +102,11 @@ export default function Studio() {
     return () => window.clearTimeout(timer)
   }, [message.text])
 
+  function updateLanguageAutoReason(reason) {
+    languageAutoReasonRef.current = reason
+    setLanguageAutoReason(reason)
+  }
+
   useEffect(() => {
     if (!routeSongId) return undefined
     let active = true
@@ -106,15 +114,35 @@ export default function Studio() {
       .then((loadedSong) => {
         if (!active) return
         setLoadError('')
-        const otherLanguages = loadedSong.otherLanguages || []
+        const savedLanguages = loadedSong.languages || []
+        const savedOtherLanguages = loadedSong.otherLanguages || []
+        const effectiveLyrics = loadedSong.rawLyrics?.trim()
+          ? loadedSong.rawLyrics
+          : (location.state?.lyrics || '')
+        const hasSavedLanguages = savedLanguages.length > 0 || savedOtherLanguages.length > 0
+        const resolvedLanguages = hasSavedLanguages
+          ? { languages: savedLanguages, otherLanguages: savedOtherLanguages }
+          : resolveSongLanguages({
+              language: loadedSong.language,
+              lyrics: effectiveLyrics,
+              fallbackToEnglish: true,
+            })
         setSong(loadedSong)
         setSongId(loadedSong.id)
         setFormData({
           artist: loadedSong.artist || '', description: loadedSong.description || '',
-          otherLanguage: otherLanguages.join(', '), theme: loadedSong.theme || '',
+          otherLanguage: resolvedLanguages.otherLanguages.join(', '), theme: loadedSong.theme || '',
           title: loadedSong.title || '', youtubeLink: loadedSong.sourceYoutubeUrl || '',
         })
-        setSelectedLanguages([...(loadedSong.languages || []), ...(otherLanguages.length ? ['Others'] : [])])
+        setSelectedLanguages([
+          ...resolvedLanguages.languages,
+          ...(resolvedLanguages.otherLanguages.length ? ['Others'] : []),
+        ])
+        updateLanguageAutoReason(
+          hasSavedLanguages
+            ? (location.state?.languageAutoReason || null)
+            : (resolvedLanguages.source === 'default' ? 'default' : 'detected')
+        )
         setSelectedMoods(loadedSong.moodTags || [])
         setLyrics(loadedSong.rawLyrics || '')
         // Merge prefill from VideoEditor (only if the DB doesn't already have these values)
@@ -163,6 +191,11 @@ export default function Studio() {
   const otherLanguages = formData.otherLanguage.split(',').map((value) => value.trim()).filter(Boolean)
   const languages = selectedLanguages.filter((value) => value !== 'Others')
   const previewLanguages = [...languages, ...otherLanguages]
+  const languageAutoHint = languageAutoReason === 'detected'
+    ? 'Auto-detected from song — change anytime.'
+    : languageAutoReason === 'default'
+      ? 'Auto-selected English by default — change anytime.'
+      : ''
   const audioDuration = song?.durationSecs
     ? `${Math.floor(song.durationSecs / 60)}:${String(song.durationSecs % 60).padStart(2, '0')}`
     : ''
@@ -222,7 +255,12 @@ export default function Studio() {
       setAudioFileName('')
       setSongId(stableId)
       setLastSavedAt(new Date(saved.updatedAt || Date.now()))
-      if (!routeSongId) navigate(`/creator/studio/${stableId}`, { replace: true })
+      if (!routeSongId) {
+        navigate(`/creator/studio/${stableId}`, {
+          replace: true,
+          state: { languageAutoReason: languageAutoReasonRef.current },
+        })
+      }
       if (!quiet) setMessage({ type: 'success', text: 'Draft saved.' })
       return saved
     } catch (error) {
@@ -336,7 +374,8 @@ export default function Studio() {
     extractedLyrics,
     extractedSegments,
     preferredSongId = songId,
-    extractedSections = null
+    extractedSections = null,
+    detectedLanguagePayload = null
   ) {
     let updatedSong
     if (preferredSongId) {
@@ -345,6 +384,7 @@ export default function Studio() {
         {
           rawLyrics: extractedLyrics,
           transcriptionSegments: extractedSegments,
+          ...(detectedLanguagePayload || {}),
         },
         token
       )
@@ -355,11 +395,15 @@ export default function Studio() {
           ...values(),
           rawLyrics: extractedLyrics,
           transcriptionSegments: extractedSegments,
+          ...(detectedLanguagePayload || {}),
         },
         token
       )
       setSongId(updatedSong.id)
-      navigate(`/creator/studio/${updatedSong.id}`, { replace: true })
+      navigate(`/creator/studio/${updatedSong.id}`, {
+        replace: true,
+        state: { languageAutoReason: languageAutoReasonRef.current },
+      })
     }
 
     if (extractedSections?.length) {
@@ -473,11 +517,36 @@ export default function Studio() {
       setLyrics(extractedLyrics)
       setTranscriptionSegments(extractedSegments)
 
+      let detectedLanguageUpdate = null
+      if (languageAutoReasonRef.current !== null || previewLanguages.length === 0) {
+        const resolved = resolveSongLanguages({
+          detectedLanguages: data.detectedLanguages,
+          detectedOtherLanguages: data.detectedOtherLanguages,
+          language: data.detectedLanguage,
+          lyrics: extractedLyrics,
+          fallbackToEnglish: true,
+        })
+        setSelectedLanguages([
+          ...resolved.languages,
+          ...(resolved.otherLanguages.length ? ['Others'] : []),
+        ])
+        setFormData((current) => ({
+          ...current,
+          otherLanguage: resolved.otherLanguages.join(', '),
+        }))
+        updateLanguageAutoReason(resolved.source === 'default' ? 'default' : 'detected')
+        detectedLanguageUpdate = {
+          languages: resolved.languages,
+          otherLanguages: resolved.otherLanguages,
+        }
+      }
+
       await saveExtractedLyrics(
         extractedLyrics,
         extractedSegments,
         transcriptionSongId,
-        extractedSections
+        extractedSections,
+        detectedLanguageUpdate
       )
 
       setExtractionStatus('success')
@@ -592,6 +661,7 @@ export default function Studio() {
                 coverImageUrl={coverImageUrl}
                 descriptionLength={formData.description.length}
                 formData={formData}
+                languageAutoHint={languageAutoHint}
                 onAudioFileChange={handleMedia}
                 onAudioFileClear={() => {
                   setSelectedMediaFile(null)
@@ -610,7 +680,14 @@ export default function Studio() {
                     [field]: value,
                   }))
                 }
-                onLanguageToggle={(language) =>
+                onLanguageToggle={(language) => {
+                  updateLanguageAutoReason(null)
+                  if (language === 'Others' && selectedLanguages.includes('Others')) {
+                    setFormData((current) => ({
+                      ...current,
+                      otherLanguage: '',
+                    }))
+                  }
                   setSelectedLanguages((current) =>
                     current.includes(language)
                       ? current.filter(
@@ -618,7 +695,7 @@ export default function Studio() {
                         )
                       : [...current, language]
                   )
-                }
+                }}
                 onMoodToggle={(mood) =>
                   setSelectedMoods((current) =>
                     current.includes(mood)
@@ -629,6 +706,7 @@ export default function Studio() {
                   )
                 }
                 onOtherLanguageChange={(value) => {
+                  updateLanguageAutoReason(null)
                   setFormData((current) => ({
                     ...current,
                     otherLanguage: value,

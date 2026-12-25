@@ -23,7 +23,7 @@ const instrumentsRouter = require('./routes/instruments');
 const demoScenariosRouter = require('./routes/demoScenarios');
 const { seedAdminAccount } = require('./services/authService');
 const { seedDefaultInstruments } = require('./services/instrumentService');
-const { ensureSceneSegmentSchema, ensureDemoScenarioSchema } = require('./services/schemaService');
+const { ensureSceneSegmentSchema, ensureSongKineticLyricsSchema, ensureSongVideoAspectRatioSchema, ensureDemoScenarioSchema } = require('./services/schemaService');
 const { GenerationJob, Song } = require('./models');
 
 const app = express();
@@ -154,6 +154,8 @@ async function startServer() {
         await connectWithRetry();
         try {
             await ensureSceneSegmentSchema(sequelize);
+            await ensureSongKineticLyricsSchema(sequelize);
+            await ensureSongVideoAspectRatioSchema(sequelize);
             await ensureDemoScenarioSchema(sequelize);
         } catch (e) {
             console.warn('[Startup] schema sync check skipped:', e.message);

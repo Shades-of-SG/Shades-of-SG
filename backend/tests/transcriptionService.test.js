@@ -478,4 +478,49 @@ describe('transcription service', () => {
         expect(windows[1].length).toBe(79);
         expect(windows.flat().length).toBe(260);
     });
+
+    test('returns detected language fields from Whisper response and falls back to lyrics', async () => {
+        mockSuccessfulTranscription({
+            language: 'english',
+            text: 'We are coming home tonight',
+            segments: [{ end: 2.0, start: 0, text: 'We are coming home tonight' }],
+        });
+        expect(await transcribeTestAudio()).toMatchObject({
+            detectedLanguage: 'English',
+            detectedLanguages: ['English'],
+            detectedOtherLanguages: [],
+        });
+
+        mockSuccessfulTranscription({
+            language: 'chinese',
+            text: '我們一起走過這條街道',
+            segments: [{ end: 2.0, start: 0, text: '我們一起走過這條街道' }],
+        });
+        expect(await transcribeTestAudio()).toMatchObject({
+            detectedLanguage: 'Chinese',
+            detectedLanguages: ['Chinese'],
+            detectedOtherLanguages: [],
+        });
+
+        mockSuccessfulTranscription({
+            language: 'japanese',
+            text: '君の名は今日も風の中で響いている',
+            segments: [{ end: 2.0, start: 0, text: '君の名は今日も風の中で響いている' }],
+        });
+        expect(await transcribeTestAudio()).toMatchObject({
+            detectedLanguage: 'Japanese',
+            detectedLanguages: [],
+            detectedOtherLanguages: ['Japanese'],
+        });
+
+        mockSuccessfulTranscription({
+            text: 'Aku selalu cinta dan rindu dalam hati bersama dirimu',
+            segments: [{ end: 2.0, start: 0, text: 'Aku selalu cinta dan rindu dalam hati bersama dirimu' }],
+        });
+        expect(await transcribeTestAudio()).toMatchObject({
+            detectedLanguage: 'Malay',
+            detectedLanguages: ['Malay'],
+            detectedOtherLanguages: [],
+        });
+    });
 });

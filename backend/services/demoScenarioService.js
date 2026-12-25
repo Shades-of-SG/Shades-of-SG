@@ -185,12 +185,14 @@ async function captureSongAsScenario({ creatorId, songId, label, triggerUrl }) {
       moodTags: Array.isArray(song.moodTags) ? song.moodTags : [],
       rawLyrics: song.rawLyrics || null,
       transcriptionSegments: Array.isArray(song.transcriptionSegments) ? song.transcriptionSegments : [],
+      rhythmKineticLyrics: song.rhythmKineticLyrics || null,
       sectionRecommendations: song.sectionRecommendations || null,
       sectionRecommendationsConfirmedAt: song.sectionRecommendationsConfirmedAt || null,
       description: song.description || null,
       aiSummary: song.aiSummary || null,
       videoUrl: song.videoUrl || null,
       videoPublicId: song.videoPublicId || null,
+      videoAspectRatio: song.videoAspectRatio || null,
       coverImageUrl: song.coverImageUrl || null,
       coverImagePublicId: song.coverImagePublicId || null,
       audioUrl: song.audioUrl,
@@ -484,6 +486,7 @@ async function runDemoPhase3To5(jobId, scenario) {
       aiSummary: songSnap.aiSummary || null,
       sectionRecommendations: songSnap.sectionRecommendations || null,
       sectionRecommendationsConfirmedAt: songSnap.sectionRecommendationsConfirmedAt || null,
+      ...(songSnap.videoAspectRatio ? { videoAspectRatio: songSnap.videoAspectRatio } : {}),
       status: 'READY',
     })
 
@@ -658,6 +661,19 @@ async function cloneDemoBeatmap(scenario, song, difficulty) {
   })
 }
 
+async function cloneDemoKineticLyrics(scenario, song) {
+  const snap = scenario?.snapshot?.song?.rhythmKineticLyrics
+  if (!snap || typeof snap !== 'object') return null
+
+  await replayDelay(350)
+  const cloned = {
+    ...snap,
+    generatedAt: new Date().toISOString(),
+  }
+  await song.update({ rhythmKineticLyrics: cloned })
+  return cloned
+}
+
 async function filterDeletableAssetsForSong(songId, assets) {
   if (!Array.isArray(assets) || assets.length === 0) return []
   const scenarios = await DemoScenario.findAll({
@@ -746,4 +762,5 @@ module.exports = {
   addAssistantPreset,
   removeAssistantPreset,
   cloneDemoBeatmap,
+  cloneDemoKineticLyrics,
 }

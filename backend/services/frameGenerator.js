@@ -5,7 +5,8 @@
  */
 
 const { OpenAI } = require('openai')
-const { GenerationJob, SceneSegment, GeneratedFrame } = require('../models')
+const { GenerationJob, Song, SceneSegment, GeneratedFrame } = require('../models')
+const { getAspectRatioConfig } = require('../config/visualStyles')
 const aiStorageService = require('./aiStorageService')
 const cloudinary = require('../config/cloudinary')
 
@@ -40,8 +41,9 @@ const delay = (ms) => new Promise(resolve => setTimeout(resolve, ms))
  * @param {string} prompt - The visual prompt (max 4000 chars enforced internally).
  * @returns {Promise<string>} The final Cloudinary image URL.
  */
-async function generateSingleFrame(prompt) {
+async function generateSingleFrame(prompt, options = {}) {
   const safePrompt = (prompt || 'Cinematic scene').substring(0, 4000)
+  const aspectConfig = getAspectRatioConfig(options?.aspectRatio)
   let openAiImageUrl
 
   console.log(`[generateSingleFrame] Calling OpenAI GPT Image 2...`)
@@ -60,7 +62,7 @@ async function generateSingleFrame(prompt) {
       const response = await openai.images.generate({
         model: process.env.OPENAI_IMAGE_MODEL || 'gpt-image-2',
         prompt: safePrompt,
-        size: '1792x1024',
+        size: aspectConfig.imageSize,
         quality: process.env.OPENAI_IMAGE_QUALITY || 'high',
         output_format: 'jpeg',
         output_compression: outputCompression,
@@ -100,7 +102,7 @@ async function generateSingleFrame(prompt) {
         const fallbackResponse = await openai.images.generate({
           model: fallbackModel,
           prompt: fallbackPrompt,
-          size: '1792x1024',
+          size: aspectConfig.imageSize,
           n: 1,
         })
 
@@ -158,6 +160,9 @@ async function generateFrames(jobId, songId) {
       throw new Error(`GenerationJob is not in PROCESSING state. Current state: ${job.status}`)
     }
 
+    const song = typeof Song?.findByPk === 'function' ? await Song.findByPk(songId) : null
+    const imageAspectRatio = song?.videoAspectRatio || null
+
     // Fetch scene segments ordered chronologically
     // SceneSegment is keyed by songId (not jobId) — use the songId passed from the pipeline
     const segments = await SceneSegment.findAll({
@@ -211,7 +216,7 @@ async function generateFrames(jobId, songId) {
       await Promise.all(chunk.map(async (uniqueSegment) => {
         const cacheKey = segmentToCacheKey.get(uniqueSegment.id)
         console.log(`[Cache Miss] Generating new frame for segment ${uniqueSegment.id}...`)
-        const finalImageUrl = await generateSingleFrame(uniqueSegment.visualPrompt)
+        const finalImageUrl = await generateSingleFrame(uniqueSegment.visualPrompt, { aspectRatio: imageAspectRatio })
         imagePromptCache.set(cacheKey, finalImageUrl)
 
         // Persist frame URL incrementally to DB for this segment and any deduplicated chorus siblings

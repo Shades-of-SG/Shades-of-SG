@@ -1,6 +1,6 @@
 const defaultLanguages = ['English', 'Chinese', 'Malay', 'Tamil', 'Others']
 
-export default function LanguageSelector({ selectedLanguages, otherLanguage, onOtherLanguageChange, onToggleLanguage }) {
+export default function LanguageSelector({ autoSelectedHint = '', selectedLanguages, otherLanguage, onOtherLanguageChange, onToggleLanguage }) {
   return (
     <section className="studio-languages">
       <div className="studio-card__section-heading">
@@ -21,6 +21,8 @@ export default function LanguageSelector({ selectedLanguages, otherLanguage, onO
           )
         })}
       </div>
+
+      {autoSelectedHint ? <small className="studio-languages__hint">{autoSelectedHint}</small> : null}
 
       <label className="studio-field studio-other-language">
         <span>Other language(s)/ dialect(s)</span>

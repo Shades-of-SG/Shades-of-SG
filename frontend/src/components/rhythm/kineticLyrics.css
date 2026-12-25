@@ -1,0 +1,326 @@
+.rhythm-kinetic-stage {
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  position: absolute;
+  z-index: 2;
+}
+
+.rhythm-kinetic-vfx-canvas {
+  display: block;
+  height: 100%;
+  inset: 0;
+  position: absolute;
+  width: 100%;
+  z-index: 1;
+}
+
+.rhythm-kinetic-lyrics {
+  display: grid;
+  left: 50%;
+  max-width: min(92vw, 980px);
+  padding: 0 20px;
+  place-items: center;
+  pointer-events: none;
+  position: absolute;
+  text-align: center;
+  transform: translate(-50%, -50%);
+  user-select: none;
+  width: 100%;
+  z-index: 2;
+}
+
+.rk-stage-item {
+  grid-area: 1 / 1;
+}
+
+.rhythm-kinetic-lyrics[data-anchor='desktop'] {
+  top: 32%;
+}
+
+.rhythm-kinetic-lyrics[data-anchor='holobox'] {
+  max-width: 96%;
+  top: 58%;
+}
+
+.rhythm-kinetic-lyrics[data-fx-mode='subtle'] {
+  opacity: 0.72;
+}
+
+/* Font families with native CJK, Malay, and Tamil fallbacks */
+.rk-font-condensed {
+  font-family: 'Oswald', 'Noto Sans SC', 'Noto Sans Tamil', system-ui, sans-serif;
+}
+
+.rk-font-impact {
+  font-family: 'Anton', 'Oswald', 'Noto Sans SC', 'Noto Sans Tamil', system-ui, sans-serif;
+}
+
+.rk-font-editorial {
+  font-family: 'Iowan Old Style', 'Palatino Linotype', Palatino, 'Noto Serif SC', 'Noto Serif Tamil', Georgia, serif;
+}
+
+/* Clip 1 style: centered tall condensed build-up shifting left word by word */
+.rk-phrase-build {
+  align-items: baseline;
+  color: var(--rk-primary, #f8fafc);
+  display: flex;
+  flex-wrap: wrap;
+  font-size: clamp(2.2rem, 5.8vw, 4.7rem);
+  font-weight: 600;
+  gap: 0.14em 0.28em;
+  justify-content: center;
+  letter-spacing: -0.015em;
+  line-height: 1.02;
+  text-shadow:
+    0 2px 12px rgba(0, 0, 0, 0.72),
+    0 10px 30px rgba(0, 0, 0, 0.56);
+}
+
+.rhythm-kinetic-lyrics[data-anchor='holobox'] .rk-phrase-build {
+  font-size: clamp(2.1rem, 10.5vw, 4.2rem);
+}
+
+.rk-phrase-word {
+  display: inline-block;
+  transform-origin: center bottom;
+  will-change: transform, opacity;
+}
+
+.rk-phrase-word.is-accent {
+  color: var(--word-color, var(--rk-accent, #ff2d55));
+  font-weight: 700;
+  text-shadow:
+    0 0 18px color-mix(in srgb, var(--word-color, var(--rk-accent, #ff2d55)) 62%, transparent),
+    0 4px 18px rgba(0, 0, 0, 0.72);
+}
+
+.rk-phrase-word.is-climax {
+  color: var(--word-color, var(--rk-accent, #ff2d55));
+  font-weight: 700;
+  text-shadow:
+    0 0 28px color-mix(in srgb, var(--word-color, var(--rk-accent, #ff2d55)) 78%, transparent),
+    0 6px 24px rgba(0, 0, 0, 0.75);
+}
+
+/* Clip 1 polarity flash inversion (text snaps to crisp dark ink) */
+.rhythm-kinetic-lyrics[data-inverted='true'] .rk-phrase-build,
+.rhythm-kinetic-lyrics[data-inverted='true'] .rk-hero-word,
+.rhythm-kinetic-lyrics[data-inverted='true'] .rk-karaoke-soft,
+.rhythm-kinetic-lyrics[data-inverted='true'] .rk-glitch-cut {
+  color: #09090b;
+  text-shadow: 0 2px 18px rgba(255, 255, 255, 0.35);
+}
+
+.rhythm-kinetic-lyrics[data-inverted='true'] .rk-phrase-word.is-accent,
+.rhythm-kinetic-lyrics[data-inverted='true'] .rk-phrase-word.is-climax {
+  color: var(--word-color, #be123c);
+  text-shadow: none;
+}
+
+/* Massive single-word punch */
+.rk-hero-word {
+  color: var(--word-color, var(--rk-primary, #ffffff));
+  display: inline-block;
+  font-size: clamp(3.3rem, 10.5vw, 8.8rem);
+  font-weight: 400;
+  letter-spacing: 0.025em;
+  line-height: 0.94;
+  text-shadow:
+    0 0 32px color-mix(in srgb, var(--word-color, var(--rk-accent, #ff2d55)) 48%, transparent),
+    0 12px 34px rgba(0, 0, 0, 0.68);
+  text-transform: uppercase;
+  will-change: transform, opacity;
+}
+
+.rhythm-kinetic-lyrics[data-anchor='holobox'] .rk-hero-word {
+  font-size: clamp(2.8rem, 15.5vw, 5.9rem);
+}
+
+.rk-hero-word.is-climax {
+  text-shadow:
+    0 0 42px color-mix(in srgb, var(--word-color, var(--rk-accent, #ff2d55)) 82%, transparent),
+    0 0 18px color-mix(in srgb, var(--word-color, var(--rk-accent, #ff2d55)) 55%, transparent),
+    0 12px 36px rgba(0, 0, 0, 0.72);
+}
+
+/* Clip 2 style: giant translucent layered-CSS 3D metallic block letters */
+.rk-hero-3d-wrap {
+  display: inline-flex;
+  justify-content: center;
+  perspective: 900px;
+}
+
+.rk-hero-3d {
+  display: inline-flex;
+  filter: drop-shadow(0 0 28px color-mix(in srgb, var(--word-color, #ff2d55) 62%, transparent));
+  font-size: clamp(3.6rem, 11.4vw, 9.5rem);
+  font-weight: 400;
+  letter-spacing: 0.04em;
+  line-height: 0.92;
+  opacity: 0.86;
+  position: relative;
+  text-transform: uppercase;
+  transform-style: preserve-3d;
+  white-space: nowrap;
+  will-change: transform, opacity;
+}
+
+.rhythm-kinetic-lyrics[data-anchor='holobox'] .rk-hero-3d {
+  font-size: clamp(2.65rem, 14.5vw, 5.6rem);
+  letter-spacing: 0.025em;
+}
+
+.rk-hero-3d__chunk {
+  background-image: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.94) 0%,
+    color-mix(in srgb, var(--word-color, #ff2d55) 78%, #ffffff) 38%,
+    color-mix(in srgb, var(--word-color, #ff2d55) 92%, #1e1b4b) 78%,
+    rgba(9, 9, 11, 0.78) 100%
+  );
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  display: inline-block;
+  position: relative;
+  -webkit-text-stroke: 1px rgba(255, 255, 255, 0.24);
+}
+
+.rk-hero-3d__chunk::before {
+  color: color-mix(in srgb, var(--word-color, #ff2d55) 42%, #09090b);
+  content: attr(data-text);
+  left: 0;
+  pointer-events: none;
+  position: absolute;
+  -webkit-text-stroke: 0;
+  text-shadow:
+    0 2px 0 color-mix(in srgb, var(--word-color, #ff2d55) 56%, #09090b),
+    0 4px 0 color-mix(in srgb, var(--word-color, #ff2d55) 42%, #09090b),
+    0 6px 0 color-mix(in srgb, var(--word-color, #ff2d55) 30%, #09090b),
+    0 8px 0 rgba(9, 9, 11, 0.56),
+    0 14px 28px rgba(0, 0, 0, 0.65);
+  top: 0;
+  transform: translate3d(0, 2px, -1px);
+  z-index: -1;
+}
+
+.rhythm-kinetic-lyrics[data-inverted='true'] .rk-hero-3d {
+  filter: drop-shadow(0 6px 18px rgba(0, 0, 0, 0.28));
+}
+
+.rhythm-kinetic-lyrics[data-fx-mode='subtle'] .rk-hero-3d {
+  filter: none;
+  opacity: 0.78;
+}
+
+/* Glitch cut with dual cyan/rose clip-path slice layers */
+.rk-glitch-cut {
+  color: var(--rk-primary, #f8fafc);
+  display: inline-block;
+  font-size: clamp(2.8rem, 8.6vw, 7rem);
+  font-weight: 400;
+  letter-spacing: 0.04em;
+  line-height: 0.96;
+  position: relative;
+  text-shadow: 0 8px 26px rgba(0, 0, 0, 0.68);
+  text-transform: uppercase;
+}
+
+.rhythm-kinetic-lyrics[data-anchor='holobox'] .rk-glitch-cut {
+  font-size: clamp(2.4rem, 12.5vw, 4.9rem);
+}
+
+.rk-glitch-cut::before,
+.rk-glitch-cut::after {
+  content: attr(data-text);
+  left: 0;
+  pointer-events: none;
+  position: absolute;
+  top: 0;
+  width: 100%;
+}
+
+.rk-glitch-cut::before {
+  animation: rk-glitch-cyan 300ms steps(2, end) 1;
+  color: #22d3ee;
+  opacity: 0.78;
+  transform: translateX(-4px);
+}
+
+.rk-glitch-cut::after {
+  animation: rk-glitch-rose 300ms steps(2, end) 1;
+  color: #ff2d55;
+  opacity: 0.78;
+  transform: translateX(4px);
+}
+
+@keyframes rk-glitch-cyan {
+  0% {
+    clip-path: inset(12% 0 60% 0);
+    transform: translate(-10px, -2px);
+  }
+  45% {
+    clip-path: inset(56% 0 18% 0);
+    transform: translate(6px, 1px);
+  }
+  100% {
+    clip-path: inset(0 0 100% 0);
+    transform: translate(0, 0);
+  }
+}
+
+@keyframes rk-glitch-rose {
+  0% {
+    clip-path: inset(62% 0 10% 0);
+    transform: translate(10px, 2px);
+  }
+  45% {
+    clip-path: inset(20% 0 54% 0);
+    transform: translate(-6px, -1px);
+  }
+  100% {
+    clip-path: inset(100% 0 0 0);
+    transform: translate(0, 0);
+  }
+}
+
+/* Soft calm karaoke verse line */
+.rk-karaoke-soft {
+  color: var(--rk-primary, #f8fafc);
+  display: flex;
+  flex-wrap: wrap;
+  font-size: clamp(1.55rem, 3.6vw, 2.85rem);
+  font-weight: 500;
+  gap: 0.14em 0.3em;
+  justify-content: center;
+  letter-spacing: -0.01em;
+  line-height: 1.24;
+  text-shadow: 0 4px 18px rgba(0, 0, 0, 0.7);
+}
+
+.rhythm-kinetic-lyrics[data-anchor='holobox'] .rk-karaoke-soft {
+  font-size: clamp(1.45rem, 6.2vw, 2.4rem);
+}
+
+.rk-karaoke-word {
+  opacity: 0.36;
+  transition: opacity 180ms ease, color 180ms ease;
+}
+
+.rk-karaoke-word.is-lit {
+  opacity: 0.96;
+}
+
+.rk-karaoke-word.is-current {
+  color: var(--word-color, var(--rk-accent, #38bdf8));
+  opacity: 1;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rk-glitch-cut::before,
+  .rk-glitch-cut::after {
+    animation: none;
+    display: none;
+  }
+}

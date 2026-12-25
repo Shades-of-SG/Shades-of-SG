@@ -22,15 +22,18 @@ function formatTime(secs) {
   return `${m}:${s.toString().padStart(2, '0')}`
 }
 
-export default function CustomVideoPlayer({ src, transcriptionSegments = null, poster, onPlay, onPause }) {
+export default function CustomVideoPlayer({ src, transcriptionSegments = null, poster, aspectRatio = null, onPlay, onPause }) {
   const videoRef = useRef(null)
   const wrapperRef = useRef(null)
 
   const [isPlaying, setIsPlaying] = useState(false)
   const [currentTime, setCurrentTime] = useState(0)
   const [duration, setDuration] = useState(0)
+  const [detectedAspectRatio, setDetectedAspectRatio] = useState(null)
   const [showCaptions, setShowCaptions] = useState(true)
   const [isFullscreen, setIsFullscreen] = useState(false)
+
+  const effectiveAspectRatio = aspectRatio || detectedAspectRatio || '16:9'
 
   // Auto-hide controls in fullscreen
   const [showControls, setShowControls] = useState(true)
@@ -178,12 +181,21 @@ export default function CustomVideoPlayer({ src, transcriptionSegments = null, p
       style={{ cursor: cursorStyle }}
     >
       {/* ── Video Element ── */}
-      <div className="custom-video-player__stage">
+      <div className="custom-video-player__stage" data-aspect-ratio={effectiveAspectRatio}>
         <video
           className={`custom-video-player__video${isFullscreen ? ' is-fullscreen' : ''}`}
+          data-aspect-ratio={effectiveAspectRatio}
           onClick={togglePlay}
           onEnded={() => { setIsPlaying(false); setCurrentTime(0) }}
-          onLoadedMetadata={(e) => { setDuration(e.currentTarget.duration); setCurrentTime(0) }}
+          onLoadedMetadata={(e) => {
+            setDuration(e.currentTarget.duration)
+            setCurrentTime(0)
+            const { videoWidth, videoHeight } = e.currentTarget
+            if (videoWidth > 0 && videoHeight > 0) {
+              const ratio = videoWidth / videoHeight
+              setDetectedAspectRatio(ratio < 0.78 ? '9:16' : ratio <= 1.25 ? '1:1' : '16:9')
+            }
+          }}
           onPause={() => { setIsPlaying(false); onPause?.() }}
           onPlay={() => { setIsPlaying(true); onPlay?.() }}
           onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}

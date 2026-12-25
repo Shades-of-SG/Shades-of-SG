@@ -45,23 +45,28 @@ describe('CreatorGenerationJobs', () => {
 
     render(<MemoryRouter><AuthProvider><CreatorGenerationJobs /></AuthProvider></MemoryRouter>)
     fireEvent.click(await screen.findByRole('button', { name: 'Compile New Video' }))
+    expect(screen.getByText('Standard videos up to 8 minutes only. Livestreams, premieres, and playlists are not supported.')).toBeInTheDocument()
     fireEvent.change(screen.getByPlaceholderText('Paste YouTube link here...'), {
       target: { value: 'https://www.youtube.com/watch?v=example' },
     })
     fireEvent.change(screen.getByPlaceholderText('Song Title'), { target: { value: 'Starlight Test' } })
     fireEvent.click(screen.getByRole('radio', { name: 'Anime' }))
     fireEvent.click(screen.getByRole('radio', { name: 'Line-by-Line (1 line / frame)' }))
+    expect(screen.getByRole('radio', { name: 'Holobox Stage (1:1)' })).toBeChecked()
+    fireEvent.click(screen.getByRole('radio', { name: 'Vertical (9:16)' }))
     fireEvent.click(screen.getByRole('button', { name: 'Initialize Track & Extract Lyrics' }))
 
     await waitFor(() => expect(createdSongPayload).toMatchObject({
       theme: 'Anime',
       title: 'Starlight Test',
+      videoAspectRatio: '9:16',
       youtubeUrl: 'https://www.youtube.com/watch?v=example',
     }))
     await waitFor(() => expect(startGenerationPayload).toMatchObject({
       songId: 'generated-song',
       visualStyle: 'anime',
       scenePacing: 'line_by_line',
+      videoAspectRatio: '9:16',
     }))
   })
 
@@ -147,5 +152,24 @@ describe('CreatorGenerationJobs', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Reset Run' }))
     await waitFor(() => expect(resetCalled).toBe(true))
+  })
+
+  it('displays the error message on FAILED job rows', async () => {
+    const fetchMock = vi.fn(async () => jsonResponse({
+      data: [{
+        id: 'job-fail-1',
+        status: 'FAILED',
+        errorMessage: 'This YouTube video is 2:00:00 long, which exceeds the 8-minute limit. Please choose a shorter track or upload an audio file instead.',
+        song: { title: 'Long Mix', artist: 'DJ Test' },
+      }],
+      success: true,
+    }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    render(<MemoryRouter><AuthProvider><CreatorGenerationJobs /></AuthProvider></MemoryRouter>)
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveClass('cgj-job-error')
+    expect(alert).toHaveTextContent('2:00:00')
+    expect(alert).toHaveTextContent('8-minute limit')
   })
 })

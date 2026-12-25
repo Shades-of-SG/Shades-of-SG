@@ -3,7 +3,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { MemoryRouter } from 'react-router-dom'
 import RhythmBeatmapPanel from './RhythmBeatmapPanel'
 
-const mocks = vi.hoisted(() => ({ deleteBeatmapDraft: vi.fn(), generateAllBeatmaps: vi.fn(), getBeatmapSummary: vi.fn(), publishBeatmap: vi.fn(), saveBeatmapSettings: vi.fn(), unpublishBeatmap: vi.fn() }))
+const mocks = vi.hoisted(() => ({
+  deleteBeatmapDraft: vi.fn(),
+  generateAllBeatmaps: vi.fn(),
+  generateKineticLyrics: vi.fn(),
+  getBeatmapOverview: vi.fn(),
+  publishBeatmap: vi.fn(),
+  saveBeatmapSettings: vi.fn(),
+  unpublishBeatmap: vi.fn(),
+}))
 vi.mock('../../services/beatmapService', () => mocks)
 
 const missing = (difficulty) => ({ difficulty, draft: null, failed: null, published: null, status: 'NOT_CREATED' })
@@ -12,6 +20,7 @@ const published = { ...draft, offsetMs: 10, publishedAt: '2026-07-12T11:00:00.00
 const failed = { errorMessage: 'Beatmap generation failed. Please retry.', status: 'FAILED', version: 1 }
 const row = (overrides = {}) => ({ ...missing('MEDIUM'), ...overrides, difficulty: 'MEDIUM' })
 const rows = (medium = row()) => [missing('EASY'), medium, missing('HARD')]
+const overview = (beatmaps, kineticLyrics = null) => ({ beatmaps, kineticLyrics })
 const renderPanel = (songStatus = 'DRAFT') => render(<MemoryRouter><RhythmBeatmapPanel songId="song-1" songStatus={songStatus} token="creator-token" /></MemoryRouter>)
 
 describe('Studio Rhythm Beatmap panel', () => {
@@ -20,15 +29,15 @@ describe('Studio Rhythm Beatmap panel', () => {
 
   it('shows optional empty and loading states', async () => {
     let resolveSummary
-    mocks.getBeatmapSummary.mockReturnValueOnce(new Promise((resolve) => { resolveSummary = resolve }))
+    mocks.getBeatmapOverview.mockReturnValueOnce(new Promise((resolve) => { resolveSummary = resolve }))
     renderPanel()
     expect(screen.getByText('Loading beatmap status…')).toBeInTheDocument()
-    resolveSummary(rows())
+    resolveSummary(overview(rows()))
     expect(await screen.findByText('No rhythm game has been created for this song.')).toBeInTheDocument()
   })
 
   it('shows DRAFT metrics, preview, offset editing, save, and publish', async () => {
-    mocks.getBeatmapSummary.mockResolvedValue(rows(row({ ...draft, draft, status: 'DRAFT' })))
+    mocks.getBeatmapOverview.mockResolvedValue(overview(rows(row({ ...draft, draft, status: 'DRAFT' }))))
     mocks.saveBeatmapSettings.mockResolvedValue({}); mocks.publishBeatmap.mockResolvedValue({})
     renderPanel()
     expect(await screen.findByText('24')).toBeInTheDocument()
@@ -41,7 +50,7 @@ describe('Studio Rhythm Beatmap panel', () => {
   })
 
   it('shows published and regenerated-draft states while allowing unpublish', async () => {
-    mocks.getBeatmapSummary.mockResolvedValue(rows(row({ ...draft, draft, published, status: 'DRAFT' })))
+    mocks.getBeatmapOverview.mockResolvedValue(overview(rows(row({ ...draft, draft, published, status: 'DRAFT' }))))
     mocks.unpublishBeatmap.mockResolvedValue({})
     renderPanel()
     expect(await screen.findByText('Published version remains live')).toBeInTheDocument()
@@ -50,25 +59,50 @@ describe('Studio Rhythm Beatmap panel', () => {
   })
 
   it('explains that a published beatmap stays private until its song is published', async () => {
-    mocks.getBeatmapSummary.mockResolvedValue(rows(row({ ...published, published, status: 'PUBLISHED' })))
+    mocks.getBeatmapOverview.mockResolvedValue(overview(rows(row({ ...published, published, status: 'PUBLISHED' }))))
     renderPanel('READY')
     expect(await screen.findByText('Published beatmaps remain private until this song is fully published.')).toBeInTheDocument()
   })
 
-  it('shows FAILED feedback and regenerates all difficulties without duplicate controls or clicks', async () => {
+  it('shows FAILED feedback and regenerates all difficulties with selected vibe without duplicate controls', async () => {
     let resolveGeneration
-    mocks.getBeatmapSummary.mockResolvedValue(rows(row({ failed, status: 'FAILED', ...failed })))
+    mocks.getBeatmapOverview.mockResolvedValue(overview(rows(row({ failed, status: 'FAILED', ...failed }))))
     mocks.generateAllBeatmaps.mockReturnValueOnce(new Promise((resolve) => { resolveGeneration = resolve }))
     renderPanel()
     expect(await screen.findByText(/Beatmap generation failed/)).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /generate with ai/i })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /generate basic beatmap/i })).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('radio', { name: /3D Metallic Edit/i }))
     const generate = screen.getByRole('button', { name: 'Generate All' })
     fireEvent.click(generate); fireEvent.click(generate)
     expect(mocks.generateAllBeatmaps).toHaveBeenCalledTimes(1)
-    expect(mocks.generateAllBeatmaps).toHaveBeenCalledWith('song-1', 'creator-token', 'AI')
+    expect(mocks.generateAllBeatmaps).toHaveBeenCalledWith('song-1', 'creator-token', 'AI', { vibe: 'hero_3d_edit' })
     expect(screen.getByRole('button', { name: /generating all/i })).toBeDisabled()
     resolveGeneration({})
     await waitFor(() => expect(screen.getByRole('button', { name: 'Generate All' })).toBeEnabled())
+  })
+
+  it('shows stale Lyric FX notice, regenerates standalone with chosen vibe, and displays preserved warning', async () => {
+    mocks.getBeatmapOverview.mockResolvedValue(overview(rows(), {
+      vibe: 'hero_3d_edit',
+      resolvedVibe: 'hero_3d_edit',
+      source: 'AI',
+      cueCount: 38,
+      vfxCount: 9,
+      isStale: true,
+    }))
+    mocks.generateKineticLyrics.mockResolvedValueOnce({
+      preservedExisting: true,
+      warning: 'AI regeneration failed; existing AI Lyric FX was preserved.',
+    })
+    renderPanel()
+
+    expect(await screen.findByText(/AI · 3D Metallic Edit · 38 cues · 9 VFX/)).toBeInTheDocument()
+    expect(screen.getByText(/Lyrics changed — regenerate Lyric FX/i)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('radio', { name: /Nightcore Glow/i }))
+    fireEvent.click(screen.getByRole('button', { name: 'Regenerate Lyric FX' }))
+
+    await waitFor(() => expect(mocks.generateKineticLyrics).toHaveBeenCalledWith('song-1', 'creator-token', 'nightcore_glow'))
+    expect(await screen.findByText('AI regeneration failed; existing AI Lyric FX was preserved.')).toBeInTheDocument()
   })
 })

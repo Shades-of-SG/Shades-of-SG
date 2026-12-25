@@ -15,6 +15,7 @@ const {
 } = require('../services/transcriptionService');
 const { getOpenAiTextConfigStatus } = require('../services/openaiTextClient');
 const { formatSongSectionsLyrics, recommendSongSections } = require('../services/songSectionService');
+const { hasSongLanguages, resolveDetectedLanguages } = require('../utils/songLanguages');
 
 const router = express.Router();
 
@@ -26,10 +27,44 @@ router.get('/status', (req, res) => {
     });
 });
 
-async function addSectionRecommendations(result, song = null) {
+function resolveTranscriptionLanguages(result) {
+    const providedLanguages = Array.isArray(result?.detectedLanguages)
+        ? [...new Set(result.detectedLanguages.map((item) => String(item || '').trim()).filter(Boolean))]
+        : [];
+    const providedOtherLanguages = Array.isArray(result?.detectedOtherLanguages)
+        ? [...new Set(result.detectedOtherLanguages.map((item) => String(item || '').trim()).filter(Boolean))]
+        : [];
+    if (providedLanguages.length > 0 || providedOtherLanguages.length > 0) {
+        return {
+            languages: providedLanguages,
+            otherLanguages: providedOtherLanguages,
+            rawLanguage: result?.detectedLanguage || providedLanguages[0] || providedOtherLanguages[0] || null,
+        };
+    }
+    return resolveDetectedLanguages({
+        whisperLanguage: result?.detectedLanguage,
+        lyrics: result?.lyrics || result?.rawLyrics || '',
+    });
+}
+
+function buildMissingLanguageUpdates(song, detected) {
+    if (!song || hasSongLanguages(song)) return null;
+    if (!detected?.languages?.length && !detected?.otherLanguages?.length) return null;
+    return {
+        languages: detected.languages,
+        otherLanguages: detected.otherLanguages,
+        ...(!song.language && detected.rawLanguage ? { language: detected.rawLanguage } : {}),
+    };
+}
+
+async function addSectionRecommendations(result, song = null, languageUpdates = null) {
     if (song?.sectionRecommendationsConfirmedAt && Array.isArray(song.sectionRecommendations)) {
         const lyrics = formatSongSectionsLyrics(song.sectionRecommendations);
-        await song.update({ rawLyrics: lyrics, transcriptionSegments: result.segments });
+        await song.update({
+            rawLyrics: lyrics,
+            transcriptionSegments: result.segments,
+            ...(languageUpdates || {}),
+        });
         return {
             ...result,
             lyrics,
@@ -49,6 +84,7 @@ async function addSectionRecommendations(result, song = null) {
             sectionRecommendations,
             sectionRecommendationsConfirmedAt: null,
             transcriptionSegments: result.segments,
+            ...(languageUpdates || {}),
         });
     }
     return { ...result, lyrics, sectionRecommendations, sectionRecommendationsConfirmedAt: null };
@@ -63,9 +99,23 @@ router.post('/lyrics', requireCreator, async (req, res, next) => {
             ownedSong = await Song.findOne({ where: { creatorId: req.authUserRecord.id, id: songId } });
             if (!ownedSong) return res.status(404).json({ message: 'Song not found.' });
         }
-        const finalize = (result) => includeSectionRecommendations === true
-            ? addSectionRecommendations(result, ownedSong)
-            : result;
+        const finalize = async (result) => {
+            const detected = resolveTranscriptionLanguages(result);
+            const enriched = {
+                ...result,
+                detectedLanguage: detected.rawLanguage,
+                detectedLanguages: detected.languages,
+                detectedOtherLanguages: detected.otherLanguages,
+            };
+            const languageUpdates = buildMissingLanguageUpdates(ownedSong, detected);
+            if (includeSectionRecommendations === true) {
+                return addSectionRecommendations(enriched, ownedSong, languageUpdates);
+            }
+            if (ownedSong && languageUpdates) {
+                await ownedSong.update(languageUpdates);
+            }
+            return enriched;
+        };
 
         if (youtubeUrl && !mediaBase64) {
             const extractedAudio = await extractAudioFromYouTube(youtubeUrl);

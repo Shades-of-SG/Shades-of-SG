@@ -723,4 +723,159 @@ describe('App', () => {
     await waitFor(() => expect(screen.getByRole('combobox', { name: /Song/ })).toHaveTextContent('Deep Link Song'))
     expect(screen.queryByText(/requested Song is unavailable/i)).not.toBeInTheDocument()
   })
+
+  it('pre-selects English with an auto-selected hint in a new Studio draft and clears the hint on manual toggle', async () => {
+    localStorage.setItem('authToken', 'creator-token')
+    localStorage.setItem('authUser', JSON.stringify({ id: 'creator-1', name: 'Rose', role: 'CREATOR' }))
+    window.history.pushState({}, '', '/creator/studio/new')
+
+    render(<AuthProvider><App /></AuthProvider>)
+
+    const englishCheckbox = await screen.findByRole('checkbox', { name: 'English' })
+    expect(englishCheckbox).toBeChecked()
+    expect(screen.getByText('Auto-selected English by default — change anytime.')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Malay' }))
+    expect(screen.getByRole('checkbox', { name: 'Malay' })).toBeChecked()
+    expect(screen.queryByText('Auto-selected English by default — change anytime.')).not.toBeInTheDocument()
+  })
+
+  it('auto-selects English for an existing Studio song with empty languages and English lyrics and publishes cleanly', async () => {
+    localStorage.setItem('authToken', 'creator-token')
+    localStorage.setItem('authUser', JSON.stringify({ id: 'creator-1', name: 'Rose', role: 'CREATOR' }))
+    window.history.pushState({}, '', '/creator/studio/song-empty-en')
+    const savedSong = {
+      artist: 'Rose', audioUrl: 'https://media.example/song.mp3', coverImageUrl: 'https://media.example/cover.jpg',
+      description: 'Description', durationSecs: 120, id: 'song-empty-en', languages: [], moodTags: [],
+      otherLanguages: [], rawLyrics: 'Walking home together with you tonight', status: 'READY',
+      theme: 'Community', title: 'Empty Lang English Song', updatedAt: new Date().toISOString(),
+      videoUrl: 'https://media.example/song.mp4',
+    }
+    const fetchMock = vi.fn(async (url) => {
+      const path = String(url)
+      if (path.includes('/beatmaps')) return { json: async () => ({ beatmaps: [] }), ok: true, status: 200 }
+      if (path.includes('/metadata')) return { json: async () => ({ song: { ...savedSong, languages: ['English'] } }), ok: true, status: 200 }
+      if (path.includes('/readiness')) return { json: async () => ({ missing: [], ready: true, songStatus: 'READY' }), ok: true, status: 200 }
+      if (path.includes('/publish')) return { json: async () => ({ song: { ...savedSong, languages: ['English'], status: 'PUBLISHED' } }), ok: true, status: 200 }
+      return { json: async () => ({ song: savedSong }), ok: true, status: 200 }
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    render(<AuthProvider><App /></AuthProvider>)
+    expect(await screen.findByDisplayValue('Empty Lang English Song')).toBeInTheDocument()
+    expect(screen.getByRole('checkbox', { name: 'English' })).toBeChecked()
+    expect(screen.getByText('Auto-detected from song — change anytime.')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Next: Lyrics' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Next: Beatmap' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Next: Preview & Publish' }))
+    fireEvent.click(screen.getAllByRole('button', { name: 'Publish Song' })[0])
+
+    expect(await screen.findByText('Song published successfully.')).toBeInTheDocument()
+    expect(screen.queryByText('Choose at least one language.')).not.toBeInTheDocument()
+    const metadataCall = fetchMock.mock.calls.find(([url]) => String(url).includes('/metadata'))
+    expect(JSON.parse(metadataCall[1].body).languages).toEqual(['English'])
+  })
+
+  it('auto-selects Chinese for an existing Studio song with empty languages and Chinese lyrics', async () => {
+    localStorage.setItem('authToken', 'creator-token')
+    localStorage.setItem('authUser', JSON.stringify({ id: 'creator-1', name: 'Rose', role: 'CREATOR' }))
+    window.history.pushState({}, '', '/creator/studio/song-empty-zh')
+    const savedSong = {
+      artist: 'Rose', audioUrl: 'https://media.example/song.mp3', coverImageUrl: 'https://media.example/cover.jpg',
+      description: 'Description', durationSecs: 120, id: 'song-empty-zh', languages: [], moodTags: [],
+      otherLanguages: [], rawLyrics: '我們一起走過這條熟悉的街道，心中充满希望', status: 'DRAFT',
+      theme: 'Community', title: 'Empty Lang Chinese Song', updatedAt: new Date().toISOString(),
+    }
+    vi.stubGlobal('fetch', vi.fn(async () => ({
+      json: async () => ({ song: savedSong }),
+      ok: true,
+      status: 200,
+    })))
+
+    render(<AuthProvider><App /></AuthProvider>)
+    expect(await screen.findByDisplayValue('Empty Lang Chinese Song')).toBeInTheDocument()
+    expect(screen.getByRole('checkbox', { name: 'Chinese' })).toBeChecked()
+    expect(screen.getByRole('checkbox', { name: 'English' })).not.toBeChecked()
+    expect(screen.getByText('Auto-detected from song — change anytime.')).toBeInTheDocument()
+  })
+
+  it('updates auto-selected default language on Extract Lyrics without overwriting manual choice', async () => {
+    localStorage.setItem('authToken', 'creator-token')
+    localStorage.setItem('authUser', JSON.stringify({ id: 'creator-1', name: 'Rose', role: 'CREATOR' }))
+    window.history.pushState({}, '', '/creator/studio/song-extract-lang')
+    const savedSong = {
+      artist: 'Rose', audioUrl: 'https://media.example/song.mp3', coverImageUrl: 'https://media.example/cover.jpg',
+      description: 'Description', durationSecs: 120, id: 'song-extract-lang', languages: [], moodTags: [],
+      otherLanguages: [], rawLyrics: '', status: 'DRAFT',
+      theme: 'Community', title: 'Extract Lang Song', updatedAt: new Date().toISOString(),
+    }
+    const fetchMock = vi.fn(async (url, options = {}) => {
+      const path = String(url)
+      if (path.includes('/transcriptions/status')) return { json: async () => ({ configured: true }), ok: true, status: 200 }
+      if (path.includes('/transcriptions/lyrics')) {
+        return {
+          json: async () => ({
+            detectedLanguage: 'Malay',
+            detectedLanguages: ['Malay'],
+            detectedOtherLanguages: [],
+            lyrics: 'Aku selalu cinta dan rindu',
+            segments: [{ start: 0, end: 5, text: 'Aku selalu cinta dan rindu' }],
+          }),
+          ok: true,
+          status: 200,
+        }
+      }
+      if (path.includes('/metadata') && options.method === 'PUT') {
+        const body = JSON.parse(options.body)
+        return { json: async () => ({ song: { ...savedSong, ...body } }), ok: true, status: 200 }
+      }
+      return { json: async () => ({ song: savedSong }), ok: true, status: 200 }
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const { unmount } = render(<AuthProvider><App /></AuthProvider>)
+    expect(await screen.findByDisplayValue('Extract Lang Song')).toBeInTheDocument()
+    expect(screen.getByRole('checkbox', { name: 'English' })).toBeChecked()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Next: Lyrics' }))
+    const extractButton = await screen.findByRole('button', { name: 'Extract Lyrics' })
+    await waitFor(() => expect(extractButton).toBeEnabled())
+    fireEvent.click(extractButton)
+
+    await waitFor(() => {
+      const metadataCalls = fetchMock.mock.calls.filter(([url]) => String(url).includes('/metadata'))
+      expect(metadataCalls.length).toBeGreaterThan(0)
+      expect(JSON.parse(metadataCalls[metadataCalls.length - 1][1].body).languages).toEqual(['Malay'])
+    })
+    fireEvent.click(screen.getByRole('button', { name: /Metadata/i }))
+    expect(await screen.findByRole('checkbox', { name: 'Malay' })).toBeChecked()
+    expect(screen.getByText('Auto-detected from song — change anytime.')).toBeInTheDocument()
+    unmount()
+
+    // Second run: creator manually switches language before extracting — must NOT be overwritten
+    fetchMock.mockClear()
+    window.history.pushState({}, '', '/creator/studio/song-extract-lang')
+    render(<AuthProvider><App /></AuthProvider>)
+    expect(await screen.findByDisplayValue('Extract Lang Song')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('checkbox', { name: 'English' }))
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Tamil' }))
+
+    fireEvent.click(screen.getByRole('button', { name: 'Next: Lyrics' }))
+    const extractBtn2 = await screen.findByRole('button', { name: 'Extract Lyrics' })
+    await waitFor(() => expect(extractBtn2).toBeEnabled())
+    fireEvent.click(extractBtn2)
+
+    await waitFor(() => {
+      const metadataCalls = fetchMock.mock.calls.filter(([url]) => String(url).includes('/metadata'))
+      expect(metadataCalls.length).toBeGreaterThan(0)
+    })
+    const lastMetadataBody = JSON.parse(
+      fetchMock.mock.calls.filter(([url]) => String(url).includes('/metadata')).pop()[1].body
+    )
+    expect(lastMetadataBody.languages).toBeUndefined()
+    fireEvent.click(screen.getByRole('button', { name: /Metadata/i }))
+    expect(await screen.findByRole('checkbox', { name: 'Tamil' })).toBeChecked()
+    expect(screen.getByRole('checkbox', { name: 'Malay' })).not.toBeChecked()
+  })
 })

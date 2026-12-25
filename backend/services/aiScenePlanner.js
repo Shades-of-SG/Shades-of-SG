@@ -1,6 +1,6 @@
 const { Song, GenerationJob, SceneSegment } = require('../models')
 const { requestOpenAiJson } = require('./openaiJsonService')
-const { resolveVisualStyle, getPacingConfig } = require('../config/visualStyles')
+const { resolveVisualStyle, getPacingConfig, getAspectRatioConfig } = require('../config/visualStyles')
 const { buildInterleavedTimeline } = require('./audioEnergyService')
 const { isInstrumentalPlaceholderText } = require('../utils/sceneBlocks')
 
@@ -244,13 +244,14 @@ function createSceneFromGroup(group) {
   }
 }
 
-function buildDefaultVisualPrompt(song, lyrics, style, instrumentalMeta = null) {
+function buildDefaultVisualPrompt(song, lyrics, style, instrumentalMeta = null, aspectConfig = null) {
   const theme = style?.theme && style.theme !== 'Auto'
     ? style.theme
     : song.theme && !['auto', 'standard'].includes(song.theme.trim().toLowerCase())
       ? song.theme.trim()
       : 'Cinematic Music Video'
   const styleHint = style?.promptGuidance ? ` Style direction: ${style.promptGuidance}` : ''
+  const framingHint = aspectConfig?.framingGuidance ? ` Composition: ${aspectConfig.framingGuidance}` : ''
 
   if (instrumentalMeta) {
     const level = instrumentalMeta.energyLevel || 'mid_energy'
@@ -264,11 +265,11 @@ function buildDefaultVisualPrompt(song, lyrics, style, instrumentalMeta = null) 
         : (level === 'soft' || level === 'fading')
           ? 'serene wide establishing lightscape, gentle atmospheric depth, calm reflective tones, and spacious composition'
           : 'evocative rhythmic music-video landscape with expressive lighting and cohesive motion'
-    return `Cinematic instrumental ${role} visual scene (${shotFraming}) featuring ${energyDescription}. Theme: ${theme}, cohesive color palette, clean high-contrast composition, zero embedded text.${styleHint}`
+    return `Cinematic instrumental ${role} visual scene (${shotFraming}) featuring ${energyDescription}. Theme: ${theme}, cohesive color palette, clean high-contrast composition, zero embedded text.${styleHint}${framingHint}`
   }
 
   const lyricSnippet = lyrics ? ` depicting: "${lyrics}"` : ''
-  return `Cinematic music video scene${lyricSnippet}. Theme: ${theme}, dramatic lighting, cohesive color palette, clean high-contrast composition, zero embedded text.${styleHint}`
+  return `Cinematic music video scene${lyricSnippet}. Theme: ${theme}, dramatic lighting, cohesive color palette, clean high-contrast composition, zero embedded text.${styleHint}${framingHint}`
 }
 
 const sanitizeLyrics = (raw) => {
@@ -360,6 +361,7 @@ async function generateScenePlan(jobId, songId, options = {}) {
 
     const style = resolveVisualStyle(options.visualStyle || song.theme)
     const pacing = getPacingConfig(options.scenePacing)
+    const aspectConfig = getAspectRatioConfig(options.videoAspectRatio || song.videoAspectRatio)
     let rawSegments = song.transcriptionSegments || []
     const timelineItems = annotateInstrumentalRuns(buildInterleavedTimeline(rawSegments, {
       durationSecs: song.durationSecs,
@@ -403,6 +405,9 @@ Your job is to:
 3. Write a detailed, cohesive image generation prompt ("visualPrompt") for each scene reflecting BOTH its grouped lyrics/energy AND the song's "visualStyle" (medium, palette, lighting, clean high-contrast framing, zero embedded text/subtitles/watermarks).
 
 ${styleSection}
+
+FRAME ASPECT RATIO (${aspectConfig.label}):
+- ${aspectConfig.framingGuidance}
 
 GROUPING RULES:
 - SEMANTIC COMPLETENESS FIRST: NEVER split a sentence, clause, or coupled lyric thought across two scenes, and NEVER attach the start of a new thought (for example, "I stop") onto the end of the previous scene just to pad duration.
@@ -491,13 +496,13 @@ ${blocksStr}`
               energyLevel: inst.energyLevel,
               role: inst.role,
               beatIndex: inst.beatIndex,
-              visualPrompt: scene.visualPrompt.trim() || buildDefaultVisualPrompt(song, null, activeStyle, inst),
+              visualPrompt: scene.visualPrompt.trim() || buildDefaultVisualPrompt(song, null, activeStyle, inst, aspectConfig),
             }
           }
           const fallbackLyrics = group.map((g) => (g.text || g.lyrics || '').trim()).filter(Boolean).join(' ')
           return {
             ...createSceneFromGroup(group),
-            visualPrompt: scene.visualPrompt.trim() || buildDefaultVisualPrompt(song, fallbackLyrics, activeStyle),
+            visualPrompt: scene.visualPrompt.trim() || buildDefaultVisualPrompt(song, fallbackLyrics, activeStyle, null, aspectConfig),
           }
         })
         console.log(`[aiScenePlanner] LLM grouped ${timelineItems.length} timeline blocks into ${finalScenes.length} semantic scenes (style=${chosenThemeFromAi || style.theme}, pacing=${pacing.key}, instrumental=${hasInstrumentalItems}).`)
@@ -543,7 +548,7 @@ ${blocksStr}`
             energyLevel: item.energyLevel,
             role: item.role,
             beatIndex: item.beatIndex,
-            visualPrompt: buildDefaultVisualPrompt(song, null, activeStyle, item),
+            visualPrompt: buildDefaultVisualPrompt(song, null, activeStyle, item, aspectConfig),
           })
         } else {
           vocalRun.push(item)
@@ -569,7 +574,7 @@ ${blocksStr}`
           startTime: sceneStart,
           endTime: sceneEnd,
           lyrics: scene.instrumentalLabel || scene.lyrics || '[Instrumental Section]',
-          visualPrompt: scene.visualPrompt || buildDefaultVisualPrompt(song, null, activeStyle, scene),
+          visualPrompt: scene.visualPrompt || buildDefaultVisualPrompt(song, null, activeStyle, scene, aspectConfig),
           blocks: [],
         }
       }
@@ -598,7 +603,7 @@ ${blocksStr}`
         startTime: sceneStart,
         endTime: sceneEnd,
         lyrics: lyrics,
-        visualPrompt: scene.visualPrompt || buildDefaultVisualPrompt(song, lyrics, activeStyle),
+        visualPrompt: scene.visualPrompt || buildDefaultVisualPrompt(song, lyrics, activeStyle, null, aspectConfig),
         blocks: blocks,
       }
     })

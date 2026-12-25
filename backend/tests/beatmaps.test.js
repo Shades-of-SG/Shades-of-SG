@@ -12,6 +12,7 @@ const request = require('supertest')
 const app = require('../server')
 const { sequelize, RhythmBeatmap, Song, User } = require('../models')
 const beatmapGenerator = require('../services/beatmapGenerator')
+const kineticLyricsGenerator = require('../services/kineticLyricsGenerator')
 const { createToken, hashPassword } = require('../services/authService')
 
 let creator
@@ -34,7 +35,12 @@ jest.mock('../services/openaiJsonService', () => ({
   }),
 }))
 
-beforeEach(async () => { jest.restoreAllMocks(); await RhythmBeatmap.destroy({ where: {} }) })
+beforeEach(async () => {
+  jest.restoreAllMocks()
+  await RhythmBeatmap.destroy({ where: {} })
+  await Song.update({ rhythmKineticLyrics: null, transcriptionSegments: null }, { where: { id: song.id } })
+  await song.reload()
+})
 afterAll(async () => { await sequelize.close(); if (fs.existsSync(databasePath)) fs.unlinkSync(databasePath) })
 
 async function generate(difficulty = 'MEDIUM', mode = 'AI') {
@@ -161,5 +167,97 @@ test('summary is public-safe and a song remains usable without any rhythm game',
   const summary = await request(app).get(`/api/songs/${song.id}/beatmaps`)
   expect(summary.status).toBe(200)
   expect(summary.body.beatmaps.every((row) => row.status === 'NOT_CREATED')).toBe(true)
+  expect(summary.body.kineticLyrics).toBeNull()
   expect((await request(app).get(`/api/songs/${song.id}`)).status).toBe(200)
+})
+
+test('creator-only kinetic lyrics generation persists choreography, flags staleness, and preserves existing AI on failure', async () => {
+  const transcript = [{ start: 1, end: 3.5, text: 'why are you my clarity?' }]
+  const hash = kineticLyricsGenerator.computeTranscriptHash(transcript)
+  await song.update({ transcriptionSegments: transcript })
+
+  expect((await request(app).post(`/api/songs/${song.id}/beatmaps/kinetic-lyrics/generate`).send({ vibe: 'hero_3d_edit' })).status).toBe(401)
+  expect((await request(app).post(`/api/songs/${song.id}/beatmaps/kinetic-lyrics/generate`).set(auth(player)).send({ vibe: 'hero_3d_edit' })).status).toBe(403)
+  expect((await request(app).post(`/api/songs/${song.id}/beatmaps/kinetic-lyrics/generate`).set(auth(creator)).send({ vibe: 'invalid' })).status).toBe(400)
+
+  const aiScript = {
+    version: 1,
+    vibe: 'hero_3d_edit',
+    resolvedVibe: 'hero_3d_edit',
+    source: 'AI',
+    transcriptHash: hash,
+    palette: { primary: '#ffffff', accent: '#ff2d55', secondary: '#fb7185', particleColor: '#ff4d8d' },
+    ambientParticles: 'embers',
+    generatedAt: '2026-12-25T06:00:00.000Z',
+    cues: [
+      {
+        lineIndex: 0,
+        startMs: 1000,
+        endMs: 3500,
+        mode: 'hero_3d',
+        font: 'impact',
+        lineVfx: null,
+        words: [{ text: 'clarity?', startMs: 2500, endMs: 3500, emphasis: 'climax', color: '#ff2d55', vfx: 'glass_shatter' }],
+      },
+    ],
+  }
+  jest.spyOn(kineticLyricsGenerator, 'generateKineticLyrics').mockResolvedValueOnce({
+    kineticLyrics: aiScript,
+    fallbackUsed: false,
+    aiError: null,
+  })
+
+  const generated = await request(app)
+    .post(`/api/songs/${song.id}/beatmaps/kinetic-lyrics/generate`)
+    .set(auth(creator))
+    .send({ vibe: 'hero_3d_edit' })
+  expect(generated.status).toBe(201)
+  expect(generated.body.preservedExisting).toBe(false)
+  expect(generated.body.summary).toMatchObject({
+    vibe: 'hero_3d_edit',
+    resolvedVibe: 'hero_3d_edit',
+    source: 'AI',
+    cueCount: 1,
+    vfxCount: 1,
+    isStale: false,
+  })
+
+  // Failure on regeneration must preserve existing AI choreography
+  jest.spyOn(kineticLyricsGenerator, 'generateKineticLyrics').mockResolvedValueOnce({
+    kineticLyrics: { ...aiScript, source: 'FALLBACK' },
+    fallbackUsed: true,
+    aiError: 'provider timeout',
+  })
+  const failedRegen = await request(app)
+    .post(`/api/songs/${song.id}/beatmaps/kinetic-lyrics/generate`)
+    .set(auth(creator))
+    .send({ vibe: 'minimal_tiktok' })
+  expect(failedRegen.status).toBe(201)
+  expect(failedRegen.body.preservedExisting).toBe(true)
+  expect(failedRegen.body.warning).toMatch(/preserved/i)
+  await song.reload()
+  expect(song.rhythmKineticLyrics.source).toBe('AI')
+  expect(song.rhythmKineticLyrics.vibe).toBe('hero_3d_edit')
+
+  // Editing transcript makes GET summary flag isStale: true
+  await song.update({ transcriptionSegments: [{ start: 1, end: 3.5, text: 'changed lyrics line' }] })
+  const summaryAfterEdit = await request(app).get(`/api/songs/${song.id}/beatmaps`)
+  expect(summaryAfterEdit.status).toBe(200)
+  expect(summaryAfterEdit.body.kineticLyrics.isStale).toBe(true)
+})
+
+test('generate all includes kineticLyrics summary without failing basic beatmap generation', async () => {
+  await song.update({ transcriptionSegments: [{ start: 0, end: 3, text: 'sing along now' }] })
+  const response = await request(app)
+    .post(`/api/songs/${song.id}/beatmaps/generate-all`)
+    .set(auth(creator))
+    .send({ mode: 'BASIC', vibe: 'minimal_tiktok' })
+  expect(response.status).toBe(201)
+  expect(response.body.kineticLyrics).toMatchObject({
+    vibe: 'minimal_tiktok',
+    resolvedVibe: 'minimal_tiktok',
+    source: 'FALLBACK',
+    cueCount: 1,
+    isStale: false,
+  })
 })
