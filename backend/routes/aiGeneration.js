@@ -8,6 +8,7 @@ const {
   exportVideo,
   regenerateFrame,
   retryGeneration,
+  cancelGeneration,
   confirmScenes,
   regenerateSingleScenePrompt,
   editFrameAdvanced,
@@ -24,6 +25,9 @@ router.post('/start', requireCreator, startGeneration)
 
 // Retry / Resume a FAILED job
 router.post('/retry/:jobId', requireCreator, retryGeneration)
+
+// Stop / Cancel a QUEUED or PROCESSING job
+router.post('/:jobId/cancel', requireCreator, cancelGeneration)
 
 // Export Final Video
 router.post('/:jobId/export', requireCreator, exportVideo)

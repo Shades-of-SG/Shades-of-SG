@@ -178,6 +178,13 @@ export function retryGenerationJob(jobId, token) {
   })
 }
 
+export function cancelGenerationJob(jobId, token) {
+  return request(`/generation/${encodeURIComponent(jobId)}/cancel`, {
+    method: 'POST',
+    token,
+  })
+}
+
 export function generateSongArticle(songId, token) {
   return request(`/songs/${encodeURIComponent(songId)}/curation/generate-article`, {
     method: 'POST',

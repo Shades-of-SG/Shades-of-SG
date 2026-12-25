@@ -719,4 +719,62 @@ describe('GenerationProgress SceneBlockEditor', () => {
     expect(confirmPayload.transcriptionSegments).toHaveLength(1)
     expect(confirmPayload.transcriptionSegments[0].text).toBe('Are haunted on I continue')
   })
+
+  it('shows Stop Generation on a PROCESSING job, confirms inline, cancels via API, and transitions to FAILED', async () => {
+    let cancelCalled = false
+
+    const processingJob = {
+      id: 'job-proc-1',
+      songId: 'song-proc-1',
+      status: 'PROCESSING',
+      errorMessage: null,
+      song: {
+        id: 'song-proc-1',
+        title: 'Bad Apple',
+        artist: 'Touhou, Cristina Vee',
+        audioUrl: 'https://res.cloudinary.com/demo/video/upload/bad-apple.mp4',
+        transcriptionSegments: [{ id: 's1', start: 30, end: 32, text: 'Are haunted on' }],
+        sceneSegments: [
+          { id: 'sc1', startTime: 30, endTime: 32, lyrics: 'Are haunted on', visualPrompt: 'Carousel corridor.', generatedFrames: [] },
+        ],
+      },
+    }
+
+    vi.stubGlobal('fetch', vi.fn(async (url, options = {}) => {
+      const target = String(url)
+      if (target.includes('/generation/job-proc-1/cancel') && options.method === 'POST') {
+        cancelCalled = true
+        return jsonResponse({
+          success: true,
+          message: 'Generation stopped.',
+          data: { ...processingJob, status: 'FAILED', errorMessage: 'Generation stopped by creator.' },
+        })
+      }
+      return jsonResponse({ success: true, data: processingJob })
+    }))
+
+    render(
+      <MemoryRouter initialEntries={['/creator/generation/job-proc-1']}>
+        <AuthProvider>
+          <Routes>
+            <Route element={<GenerationProgress />} path="/creator/generation/:id" />
+          </Routes>
+        </AuthProvider>
+      </MemoryRouter>
+    )
+
+    expect(await screen.findByText('Video is currently processing...')).toBeInTheDocument()
+
+    // Click Stop Generation to reveal inline confirmation
+    fireEvent.click(screen.getByRole('button', { name: /Stop Generation/i }))
+    expect(screen.getByText('Stop this generation?')).toBeInTheDocument()
+
+    // Confirm stop
+    fireEvent.click(screen.getByRole('button', { name: /Yes, Stop/i }))
+
+    await waitFor(() => expect(cancelCalled).toBe(true))
+    expect(await screen.findByText('Generation stopped by creator.')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /Retry \/ Resume Generation/i })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Stop Generation/i })).not.toBeInTheDocument()
+  })
 })

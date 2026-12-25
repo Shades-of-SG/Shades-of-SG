@@ -163,11 +163,12 @@ async function generateFrames(jobId, songId) {
     const song = typeof Song?.findByPk === 'function' ? await Song.findByPk(songId) : null
     const imageAspectRatio = song?.videoAspectRatio || null
 
-    // Fetch scene segments ordered chronologically
+    // Fetch scene segments ordered chronologically (including any existing frames to avoid double-billing on resume)
     // SceneSegment is keyed by songId (not jobId) — use the songId passed from the pipeline
     const segments = await SceneSegment.findAll({
       where: { songId },
       order: [['startTime', 'ASC']],
+      include: [{ model: GeneratedFrame, as: 'generatedFrames', required: false }],
     })
 
     if (!segments || segments.length === 0) {
@@ -209,23 +210,51 @@ async function generateFrames(jobId, songId) {
     let completedCount = 0
 
     for (let i = 0; i < uniqueSegments.length; i += chunkSize) {
+      const liveJob = await GenerationJob.findByPk(jobId)
+      if (!liveJob || liveJob.status !== 'PROCESSING') {
+        console.log(`[Frame Generator] Job ${jobId} halted (status=${liveJob?.status || 'missing'}). Stopping remaining chunks.`)
+        const cancelledErr = new Error('Generation stopped by creator.')
+        cancelledErr.isCancelled = true
+        throw cancelledErr
+      }
+
       const chunkIndex = Math.floor(i / chunkSize)
       const chunk = uniqueSegments.slice(i, i + chunkSize)
       console.log(`[Frame Generator] Processing chunk ${chunkIndex + 1} of ${totalChunks}...`)
 
       await Promise.all(chunk.map(async (uniqueSegment) => {
         const cacheKey = segmentToCacheKey.get(uniqueSegment.id)
-        console.log(`[Cache Miss] Generating new frame for segment ${uniqueSegment.id}...`)
-        const finalImageUrl = await generateSingleFrame(uniqueSegment.visualPrompt, { aspectRatio: imageAspectRatio })
+        const matchingSegments = segments.filter(s => segmentToCacheKey.get(s.id) === cacheKey)
+        const existingUrl = matchingSegments
+          .map((seg) => seg.imageUrl || seg.generatedFrames?.find((f) => f?.imageUrl)?.imageUrl)
+          .find(Boolean)
+
+        let finalImageUrl = existingUrl
+        if (finalImageUrl) {
+          console.log(`[Cache Hit] Reusing existing frame for segment ${uniqueSegment.id}...`)
+        } else {
+          console.log(`[Cache Miss] Generating new frame for segment ${uniqueSegment.id}...`)
+          finalImageUrl = await generateSingleFrame(uniqueSegment.visualPrompt, { aspectRatio: imageAspectRatio })
+        }
         imagePromptCache.set(cacheKey, finalImageUrl)
 
-        // Persist frame URL incrementally to DB for this segment and any deduplicated chorus siblings
-        const matchingSegments = segments.filter(s => segmentToCacheKey.get(s.id) === cacheKey)
+        const postGenJob = await GenerationJob.findByPk(jobId)
+        if (!postGenJob || postGenJob.status !== 'PROCESSING') {
+          console.log(`[Frame Generator] Job ${jobId} halted before saving frame for segment ${uniqueSegment.id}.`)
+          const cancelledErr = new Error('Generation stopped by creator.')
+          cancelledErr.isCancelled = true
+          throw cancelledErr
+        }
+
+        // Persist frame URL incrementally to DB for this segment and any deduplicated chorus siblings lacking one
         for (const seg of matchingSegments) {
-          await GeneratedFrame.create({
-            sceneSegmentId: seg.id,
-            imageUrl: finalImageUrl,
-          })
+          const alreadyHasFrame = Boolean(seg.imageUrl || seg.generatedFrames?.some((f) => f?.imageUrl))
+          if (!alreadyHasFrame) {
+            await GeneratedFrame.create({
+              sceneSegmentId: seg.id,
+              imageUrl: finalImageUrl,
+            })
+          }
           completedCount++
         }
       }))
@@ -243,6 +272,10 @@ async function generateFrames(jobId, songId) {
     // 5. Phase Complete
     console.log(`[Phase 3 Complete] All frames generated for Job ${jobId} (Song ${songId}).`)
   } catch (error) {
+    if (error?.isCancelled) {
+      throw error
+    }
+
     // Error Boundary
     console.error(`[Frame Generator Error] Job ${jobId} (Song ${songId}):`, error)
 

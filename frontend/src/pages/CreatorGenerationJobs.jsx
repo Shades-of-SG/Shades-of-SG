@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { Music2, Trash2 } from 'lucide-react'
+import { Music2, Square, Trash2 } from 'lucide-react'
 import CreatorPageShell from '../components/CreatorPageShell'
 import SectionCard from '../components/SectionCard'
 import EmptyState from '../components/EmptyState'
@@ -8,6 +8,7 @@ import GenerationStatusBadge from '../components/GenerationStatusBadge'
 import DemoTemplatesDrawer from '../components/DemoTemplatesDrawer'
 import { useAuth } from '../context/AuthContext'
 import { API_URL } from '../services/apiConfig'
+import { cancelGenerationJob } from '../services/songService'
 
 const jobFilters = ['All', 'Processing', 'Completed', 'Failed']
 const activeStatuses = new Set(['QUEUED', 'PROCESSING'])
@@ -51,6 +52,7 @@ export default function CreatorGenerationJobs() {
   // Delete Confirmation State
   const [deleteConfirmJob, setDeleteConfirmJob] = useState(null)
   const [isDeleting, setIsDeleting] = useState(false)
+  const [stoppingJobId, setStoppingJobId] = useState(null)
   const [showTemplatesDrawer, setShowTemplatesDrawer] = useState(false)
 
   // Form Choices
@@ -214,6 +216,23 @@ export default function CreatorGenerationJobs() {
       alert(err.message)
     } finally {
       setIsStartingJob(false)
+    }
+  }
+
+  // --- STOP ACTIVE JOB ---
+  const handleStopJob = async (job) => {
+    setStoppingJobId(job.id)
+    try {
+      await cancelGenerationJob(job.id, token)
+      setJobs((prev) => prev.map((j) => (
+        j.id === job.id
+          ? { ...j, status: 'FAILED', errorMessage: 'Generation stopped by creator.' }
+          : j
+      )))
+    } catch (err) {
+      alert(err.message)
+    } finally {
+      setStoppingJobId(null)
     }
   }
 
@@ -513,6 +532,18 @@ export default function CreatorGenerationJobs() {
                   </div>
                 </div>
                 <div className="creator-song-actions cgj-job-actions">
+                  {activeStatuses.has(job.status) && (
+                    <button
+                      aria-label="Stop generation"
+                      className="studio-button studio-button--secondary gp-stop-btn"
+                      disabled={stoppingJobId === job.id}
+                      onClick={() => handleStopJob(job)}
+                      type="button"
+                    >
+                      <Square aria-hidden="true" size={14} />
+                      {stoppingJobId === job.id ? 'Stopping...' : 'Stop'}
+                    </button>
+                  )}
                   <button
                     aria-label="Delete job"
                     className="creator-song-icon-button is-danger"

@@ -24,6 +24,7 @@ import {
   Repeat,
   Scissors,
   Sparkles,
+  Square,
   Trash2,
   Upload,
   X,
@@ -31,7 +32,7 @@ import {
 import CreatorPageShell from '../components/CreatorPageShell'
 import GenerationStatusBadge from '../components/GenerationStatusBadge'
 import { useAuth } from '../context/AuthContext'
-import { getGenerationJob, retryGenerationJob, confirmGenerationScenes, regenerateScenePrompt, uploadAudio } from '../services/songService'
+import { cancelGenerationJob, getGenerationJob, retryGenerationJob, confirmGenerationScenes, regenerateScenePrompt, uploadAudio } from '../services/songService'
 import {
   findDefaultSplitIndex,
   getBlockWords,
@@ -1179,6 +1180,9 @@ export default function GenerationProgress() {
   const [uploadingAudio, setUploadingAudio] = useState(false)
   const [retrying, setRetrying] = useState(false)
   const [uploadAudioError, setUploadAudioError] = useState('')
+  const [confirmingStop, setConfirmingStop] = useState(false)
+  const [stopping, setStopping] = useState(false)
+  const [stopError, setStopError] = useState('')
   const audioUploadInputRef = useRef(null)
   
   const [isPhase1Expanded, setIsPhase1Expanded] = useState(false)
@@ -1328,6 +1332,25 @@ export default function GenerationProgress() {
     // Smoothly transition: update local state to PROCESSING and restart the polling loop
     setJobData(prev => prev ? { ...prev, status: 'PROCESSING' } : prev)
     setPollTrigger(t => t + 1)
+  }
+
+  const handleStopGeneration = async () => {
+    setStopError('')
+    setStopping(true)
+    try {
+      await cancelGenerationJob(jobData.id, token)
+      setJobData((prev) => prev ? {
+        ...prev,
+        status: 'FAILED',
+        errorMessage: 'Generation stopped by creator.',
+      } : prev)
+      setConfirmingStop(false)
+    } catch (err) {
+      console.error('Stop generation failed:', err)
+      setStopError(err?.message || 'Failed to stop generation. Please try again.')
+    } finally {
+      setStopping(false)
+    }
   }
 
   const MAX_UPLOAD_AUDIO_BYTES = 50 * 1024 * 1024
@@ -1499,7 +1522,58 @@ export default function GenerationProgress() {
               </div>
             </div>
           ) : status !== 'FAILED' && !isAwaitingReview ? (
-            <p className="gp-processing-copy">Video is currently processing...</p>
+            <div className="gp-processing-box">
+              <p className="gp-processing-copy">Video is currently processing...</p>
+              {confirmingStop ? (
+                <div className="gp-stop-confirm-row">
+                  <span className="gp-stop-confirm-row__label">Stop this generation?</span>
+                  <button
+                    className="studio-button studio-button--primary gp-retry-btn"
+                    disabled={stopping}
+                    onClick={handleStopGeneration}
+                    type="button"
+                  >
+                    {stopping ? (
+                      <>
+                        <Loader2 aria-hidden="true" className="gp-spin" size={16} />
+                        Stopping...
+                      </>
+                    ) : (
+                      <>
+                        <Square aria-hidden="true" size={15} />
+                        Yes, Stop
+                      </>
+                    )}
+                  </button>
+                  <button
+                    className="studio-button studio-button--secondary gp-stop-btn"
+                    disabled={stopping}
+                    onClick={() => {
+                      setConfirmingStop(false)
+                      setStopError('')
+                    }}
+                    type="button"
+                  >
+                    Keep Running
+                  </button>
+                </div>
+              ) : (
+                <button
+                  className="studio-button studio-button--secondary gp-stop-btn"
+                  onClick={() => {
+                    setStopError('')
+                    setConfirmingStop(true)
+                  }}
+                  type="button"
+                >
+                  <Square aria-hidden="true" size={15} />
+                  Stop Generation
+                </button>
+              )}
+              {stopError && (
+                <p className="gp-failed-box__upload-error" role="alert">{stopError}</p>
+              )}
+            </div>
           ) : null}
         </div>
       </section>

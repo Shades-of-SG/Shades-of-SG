@@ -34,6 +34,7 @@ const { hasSongLanguages, resolveDetectedLanguages } = require('../utils/songLan
 
 const activePipelineJobs = new Map()
 const jobGenerationOptions = new Map()
+const cancelledJobs = new Set()
 
 const completeGeneration = async (jobId) => {
   const job = await GenerationJob.findByPk(jobId)
@@ -70,9 +71,19 @@ const completeGeneration = async (jobId) => {
 }
 
 const assertGenerationIsActive = async (jobId) => {
+  if (cancelledJobs.has(jobId)) {
+    const err = new Error('Generation stopped by creator.')
+    err.isCancelled = true
+    throw err
+  }
   const job = await GenerationJob.findByPk(jobId)
   const song = job ? await Song.findByPk(job.songId) : null
   if (!job || !song || job.status !== 'PROCESSING' || song.status !== 'GENERATING') {
+    if (job?.errorMessage === 'Generation stopped by creator.') {
+      const err = new Error('Generation stopped by creator.')
+      err.isCancelled = true
+      throw err
+    }
     throw new Error('Generation was stopped because the creator selected a finished uploaded video.')
   }
 }
@@ -80,7 +91,9 @@ const assertGenerationIsActive = async (jobId) => {
 const failGeneration = async (jobId, error) => {
   const job = await GenerationJob.findByPk(jobId)
   if (!job) return null
-  await job.update({ status: 'FAILED', errorMessage: error?.message || String(error || 'Generation failed.') })
+  if (!(error?.isCancelled && job.status === 'FAILED')) {
+    await job.update({ status: 'FAILED', errorMessage: error?.message || String(error || 'Generation failed.') })
+  }
   const song = await Song.findByPk(job.songId)
   if (song?.status === 'GENERATING') await song.update({ status: song.videoUrl ? 'READY' : 'DRAFT' })
   return { job, song }
@@ -217,6 +230,7 @@ const startGeneration = async (req, res, next) => {
       ...(videoAspectRatio ? { videoAspectRatio: normalizedAspectRatio } : {}),
       ...(song.videoUrl === song.audioUrl ? { videoUrl: null, videoPublicId: null } : {})
     })
+    cancelledJobs.delete(job.id)
     if (process.env.NODE_ENV !== 'test') {
       if (demoScenario) {
         runDemoPhase1And2(job.id, demoScenario).catch(console.error)
@@ -626,12 +640,62 @@ const retryGeneration = async (req, res, next) => {
       })
     }
 
-    // Fire pipeline in background
+    // Clear cancellation lock and fire pipeline in background
+    cancelledJobs.delete(job.id)
     if (process.env.NODE_ENV !== 'test') runGenerationPipeline(job.id).catch(console.error)
 
     return res.json({
       success: true,
       message: 'Pipeline resumed.',
+      data: job,
+    })
+  } catch (error) {
+    next(error)
+  }
+}
+
+const cancelGeneration = async (req, res, next) => {
+  try {
+    const { jobId } = req.params
+
+    const job = await GenerationJob.findOne({
+      where: { id: jobId },
+      include: [{
+        model: Song,
+        as: 'song',
+        attributes: ['id', 'creatorId', 'status', 'videoUrl'],
+        where: { creatorId: req.authUserRecord.id },
+      }],
+    })
+
+    if (!job) {
+      const error = new Error('Generation job not found.')
+      error.statusCode = 404
+      throw error
+    }
+
+    if (!['QUEUED', 'PROCESSING'].includes(job.status)) {
+      const error = new Error('Only queued or processing jobs can be stopped.')
+      error.statusCode = 409
+      throw error
+    }
+
+    cancelledJobs.add(job.id)
+    activePipelineJobs.delete(job.id)
+    jobGenerationOptions.delete(job.id)
+
+    await job.update({ status: 'FAILED', errorMessage: 'Generation stopped by creator.' })
+
+    if (job.song?.status === 'GENERATING') {
+      await Song.update(
+        { status: job.song.videoUrl ? 'READY' : 'DRAFT' },
+        { where: { id: job.songId } },
+      )
+    }
+
+    return res.json({
+      success: true,
+      message: 'Generation stopped.',
       data: job,
     })
   } catch (error) {
@@ -1001,6 +1065,7 @@ const confirmScenes = async (req, res, next) => {
 
     // CLEAR MEMORY LOCK: Delete the job lock before calling background pipeline
     activePipelineJobs.delete(job.id)
+    cancelledJobs.delete(job.id)
 
     // Resume pipeline
     await job.update({ status: 'PROCESSING' })
@@ -1504,6 +1569,7 @@ module.exports = {
   exportVideo,
   regenerateFrame,
   retryGeneration,
+  cancelGeneration,
   confirmScenes,
   regenerateSingleScenePrompt,
   editFrameAdvanced,
