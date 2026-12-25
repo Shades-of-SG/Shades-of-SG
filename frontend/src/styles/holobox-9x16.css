@@ -2554,6 +2554,30 @@
   padding: 0.45rem 0.75rem;
 }
 
+.gp-delete-scene-btn:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
+}
+
+.gp-delete-confirm-inline {
+  align-items: center;
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+}
+
+.gp-delete-confirm-inline__label {
+  color: #fca5a5;
+  font-size: 0.82rem;
+  font-weight: 600;
+}
+
+.gp-delete-scene-btn--confirm {
+  background: #dc2626;
+  border-color: rgba(252, 165, 165, 0.45);
+  color: #ffffff;
+}
+
 .gp-pills-zone {
   display: flex;
   flex-wrap: wrap;
@@ -2755,6 +2779,15 @@
 .gp-pill-btn--cancel {
   background: #334155;
   color: #f8fafc;
+}
+
+.gp-pill-btn--danger {
+  color: #fca5a5;
+}
+
+.gp-pill-btn--danger:hover:not(:disabled) {
+  background: rgba(220, 38, 38, 0.22);
+  border-color: rgba(252, 165, 165, 0.45);
 }
 
 .gp-empty-pills {

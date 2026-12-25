@@ -466,6 +466,74 @@ function splitLongFallbackSegment(seg, maxDurationSecs = null) {
     });
 }
 
+const WHISPER_BOILERPLATE_PATTERN = /^(?:thanks?(?:\s+you)?\s+for\s+watching|please\s+subscribe|like\s+and\s+subscribe|subscribe\s+to\s+(?:my|our|the)\s+channel|subtitles?\s+by\b.*|captions?\s+by\b.*|transcribed\s+by\b.*|amara\.org\b.*)$/i;
+
+function isBoilerplateText(text) {
+    const cleaned = String(text || '')
+        .trim()
+        .replace(/^[^a-z0-9]+|[^a-z0-9]+$/gi, '');
+    if (!cleaned) return false;
+    return WHISPER_BOILERPLATE_PATTERN.test(cleaned);
+}
+
+function countSegmentWords(text) {
+    const trimmed = String(text || '').trim();
+    if (!trimmed) return 0;
+    return trimmed.split(/\s+/).filter(Boolean).length;
+}
+
+function filterWhisperHallucinations(segments) {
+    if (!Array.isArray(segments) || segments.length === 0) return [];
+
+    const len = segments.length;
+    const filtered = segments.filter((seg, idx) => {
+        const start = Number(seg?.start ?? seg?.startTime ?? 0);
+        const end = Math.max(start, Number(seg?.end ?? seg?.endTime ?? start));
+        const duration = end - start;
+        if (isBoilerplateText(seg?.text ?? seg?.lyrics) && (idx === 0 || idx === len - 1 || duration <= 1.5)) {
+            return false;
+        }
+        return true;
+    });
+
+    while (filtered.length > 1) {
+        const first = filtered[0];
+        const second = filtered[1];
+        const firstStart = Number(first?.start ?? first?.startTime ?? 0);
+        const firstEnd = Math.max(firstStart, Number(first?.end ?? first?.endTime ?? firstStart));
+        const secondStart = Number(second?.start ?? second?.startTime ?? firstEnd);
+        if (
+            firstStart <= 0.5 &&
+            (firstEnd - firstStart) <= 0.35 &&
+            countSegmentWords(first?.text ?? first?.lyrics) <= 2 &&
+            (secondStart - firstEnd) >= 4.0
+        ) {
+            filtered.shift();
+            continue;
+        }
+        break;
+    }
+
+    while (filtered.length > 1) {
+        const last = filtered[filtered.length - 1];
+        const prev = filtered[filtered.length - 2];
+        const lastStart = Number(last?.start ?? last?.startTime ?? 0);
+        const lastEnd = Math.max(lastStart, Number(last?.end ?? last?.endTime ?? lastStart));
+        const prevEnd = Number(prev?.end ?? prev?.endTime ?? prev?.start ?? prev?.startTime ?? 0);
+        if (
+            (lastEnd - lastStart) <= 0.35 &&
+            countSegmentWords(last?.text ?? last?.lyrics) <= 3 &&
+            (lastStart - prevEnd) >= 4.0
+        ) {
+            filtered.pop();
+            continue;
+        }
+        break;
+    }
+
+    return filtered;
+}
+
 function normalizeFallbackSegments(rawSegments, maxDurationSecs = null) {
     if (!Array.isArray(rawSegments)) return [];
     return rawSegments.flatMap((seg) => splitLongFallbackSegment(seg, maxDurationSecs));
@@ -542,11 +610,18 @@ async function transcribeMediaBuffer({ fileName, mediaBuffer, mimeType, maxDurat
     }
 
     const wordSegments = buildTimedSegmentsFromWords(responseBody.words, audioDuration);
-    const segments = aiBlocks && aiBlocks.length > 0
+    const rawCandidateSegments = aiBlocks && aiBlocks.length > 0
         ? aiBlocks
         : wordSegments.length > 0
             ? wordSegments
             : normalizeFallbackSegments(responseBody.segments || [], audioDuration);
+    const segments = filterWhisperHallucinations(rawCandidateSegments);
+
+    if (rawCandidateSegments.length > 0 && segments.length === 0) {
+        const error = new Error('No usable vocals were detected. Try a clearer audio track with less silence or instrumental-only content.');
+        error.status = 422;
+        throw error;
+    }
 
     const formattedLyrics = segments.length > 0
         ? segments
@@ -823,6 +898,7 @@ module.exports = {
     chunkWordsForAi,
     DEFAULT_TRANSCRIPTION_MODEL,
     expandSegmentsToTimedWords,
+    filterWhisperHallucinations,
     splitLongFallbackSegment,
     formatLyricsDraft,
     generateFallbackSegmentsFromLyrics,

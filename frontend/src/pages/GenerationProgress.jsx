@@ -190,6 +190,7 @@ function SceneBlockEditor({ scenes: initialScenes, segments: initialSegments, so
   const [isGeneratingMissing, setIsGeneratingMissing] = useState(false)
   const [dragState, setDragState] = useState(null) // { pillKey, fromSceneIdx }
   const [dropTarget, setDropTarget] = useState(null)
+  const [confirmDeleteSceneKey, setConfirmDeleteSceneKey] = useState(null)
 
   const normalizeKey = (str) => {
     if (!str || typeof str !== 'string') return ''
@@ -284,6 +285,37 @@ function SceneBlockEditor({ scenes: initialScenes, segments: initialSegments, so
   }
 
   // ─── Inline Lyric Editing ───
+  const deletePill = (pillKey) => {
+    const targetPill = editingScenes
+      .flatMap((scene) => scene.pills)
+      .find((p) => p._key === pillKey)
+
+    setEditingSegments((prev) =>
+      prev.filter(
+        (seg) =>
+          seg._key !== pillKey &&
+          (!targetPill?.id || seg.id !== targetPill.id)
+      )
+    )
+
+    setEditingScenes((prev) => {
+      const updated = prev.map((scene) => ({
+        ...scene,
+        pills: scene.pills.filter((p) => p._key !== pillKey),
+      }))
+      return recalcTimes(updated)
+    })
+
+    if (editingPillKey === pillKey) {
+      setEditingPillKey(null)
+      setEditingPillText('')
+    }
+    if (splittingPillKey === pillKey) {
+      setSplittingPillKey(null)
+      setSplitAfterIndex(0)
+    }
+  }
+
   const startEditPill = (pill) => {
     setSplittingPillKey(null)
     setSplitAfterIndex(0)
@@ -294,6 +326,11 @@ function SceneBlockEditor({ scenes: initialScenes, segments: initialSegments, so
   const saveEditPill = () => {
     const key = editingPillKey
     const newText = editingPillText
+
+    if (!newText.trim()) {
+      deletePill(key)
+      return
+    }
 
     // Update in segments state (preserve exact word timestamps if word count unchanged)
     setEditingSegments(prev => prev.map(seg =>
@@ -497,11 +534,53 @@ function SceneBlockEditor({ scenes: initialScenes, segments: initialSegments, so
     })
   }
 
-  // ─── Delete Scene (only if empty) ───
+  // ─── Delete Scene (empty or confirmed) ───
   const deleteScene = (sceneIdx) => {
-    const scene = editingScenes[sceneIdx]
-    if (scene.pills.length > 0) return
-    setEditingScenes(prev => prev.filter((_, i) => i !== sceneIdx))
+    if (editingScenes.length <= 1) return
+    const removed = editingScenes[sceneIdx]
+    if (!removed) return
+
+    const removedKeys = new Set(removed.pills.map((p) => p._key))
+    const removedIds = new Set(removed.pills.map((p) => p.id).filter(Boolean))
+    if (removedKeys.size > 0 || removedIds.size > 0) {
+      setEditingSegments((prev) =>
+        prev.filter((seg) => !removedKeys.has(seg._key) && (!seg.id || !removedIds.has(seg.id)))
+      )
+    }
+
+    if (editingPillKey && removedKeys.has(editingPillKey)) {
+      setEditingPillKey(null)
+      setEditingPillText('')
+    }
+    if (splittingPillKey && removedKeys.has(splittingPillKey)) {
+      setSplittingPillKey(null)
+      setSplitAfterIndex(0)
+    }
+
+    setEditingScenes((prev) => {
+      if (prev.length <= 1) return prev
+      const next = prev.filter((_, i) => i !== sceneIdx)
+      if (
+        sceneIdx === 0 &&
+        Number(removed.startTime) === 0 &&
+        next[0] &&
+        next[0].pills.length === 0 &&
+        Number(next[0].startTime) <= Number(removed.endTime) + 0.5
+      ) {
+        next[0] = { ...next[0], startTime: 0 }
+      }
+      if (sceneIdx === prev.length - 1 && next.length > 0) {
+        const lastIdx = next.length - 1
+        if (
+          next[lastIdx].pills.length === 0 &&
+          Math.abs(Number(removed.startTime) - Number(next[lastIdx].endTime)) <= 0.5
+        ) {
+          next[lastIdx] = { ...next[lastIdx], endTime: Number(removed.endTime) }
+        }
+      }
+      return next
+    })
+    setConfirmDeleteSceneKey(null)
   }
 
   // ─── Confirm & Send ───
@@ -656,15 +735,53 @@ function SceneBlockEditor({ scenes: initialScenes, segments: initialSegments, so
                   </div>
                 )
               })()}
-              <button
-                className="gp-delete-scene-btn"
-                disabled={scene.pills.length > 0}
-                onClick={() => deleteScene(sceneIdx)}
-                title={scene.pills.length > 0 ? 'Move all lyric pills out before deleting' : 'Delete empty scene'}
-                type="button"
-              >
-                <Trash2 aria-hidden="true" size={15} /> Delete
-              </button>
+              {(() => {
+                const hasNonEmptyPills = scene.pills.some((p) => String(p.text || '').trim().length > 0)
+                if (confirmDeleteSceneKey === scene._key) {
+                  return (
+                    <div className="gp-delete-confirm-inline">
+                      <span className="gp-delete-confirm-inline__label">Remove scene &amp; lyrics?</span>
+                      <button
+                        className="gp-delete-scene-btn gp-delete-scene-btn--confirm"
+                        onClick={() => deleteScene(sceneIdx)}
+                        type="button"
+                      >
+                        Confirm
+                      </button>
+                      <button
+                        className="gp-delete-scene-btn"
+                        onClick={() => setConfirmDeleteSceneKey(null)}
+                        type="button"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  )
+                }
+                return (
+                  <button
+                    className="gp-delete-scene-btn"
+                    disabled={editingScenes.length <= 1}
+                    onClick={() => {
+                      if (hasNonEmptyPills) {
+                        setConfirmDeleteSceneKey(scene._key)
+                      } else {
+                        deleteScene(sceneIdx)
+                      }
+                    }}
+                    title={
+                      editingScenes.length <= 1
+                        ? 'Keep at least one scene'
+                        : hasNonEmptyPills
+                          ? 'Delete scene and its lyric blocks'
+                          : 'Delete scene'
+                    }
+                    type="button"
+                  >
+                    <Trash2 aria-hidden="true" size={15} /> Delete
+                  </button>
+                )
+              })()}
             </div>
 
             {/* Lyric Pills Zone */}
@@ -693,6 +810,7 @@ function SceneBlockEditor({ scenes: initialScenes, segments: initialSegments, so
                   onChangeEditText={setEditingPillText}
                   onChangeSplitIndex={setSplitAfterIndex}
                   onConfirmSplit={() => confirmSplitPill(sceneIdx, pill._key, splitAfterIndex)}
+                  onDeletePill={deletePill}
                   onDragStart={handleDragStart}
                   onMergeNext={() => mergePillWithNext(sceneIdx, pillIdx)}
                   onMoveNext={() => movePill(pill._key, sceneIdx, sceneIdx + 1)}
@@ -836,6 +954,7 @@ function LyricPill({
   onChangeEditText,
   onChangeSplitIndex,
   onConfirmSplit,
+  onDeletePill,
   onDragStart,
   onMergeNext,
   onMoveNext,
@@ -1017,6 +1136,15 @@ function LyricPill({
           type="button"
         >
           <Pencil aria-hidden="true" size={15} />
+        </button>
+        <button
+          aria-label="Delete lyric block"
+          className="gp-pill-btn gp-pill-btn--danger"
+          onClick={(e) => { e.stopPropagation(); onDeletePill(pill._key) }}
+          title="Delete lyric block"
+          type="button"
+        >
+          <Trash2 aria-hidden="true" size={15} />
         </button>
       </span>
     </span>

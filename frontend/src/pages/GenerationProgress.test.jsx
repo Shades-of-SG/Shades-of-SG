@@ -546,4 +546,177 @@ describe('GenerationProgress SceneBlockEditor', () => {
     expect(await screen.findByRole('button', { name: /Retry \/ Resume Generation/i })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /Upload Audio & Resume/i })).not.toBeInTheDocument()
   })
+
+  it('deletes a lyric pill directly and deletes a pill when saved blank instead of leaving a ghost pill', async () => {
+    let confirmPayload = null
+
+    const mockJob = {
+      id: 'job-del-pill',
+      songId: 'song-del-pill',
+      status: 'AWAITING_REVIEW',
+      song: {
+        id: 'song-del-pill',
+        title: 'Bad Apple',
+        artist: 'Touhou, Cristina Vee',
+        transcriptionSegments: [
+          { id: 'seg-1', start: 0, end: 0.16, text: 'You' },
+          { id: 'seg-2', start: 30, end: 32.1, text: 'Are haunted on' },
+          { id: 'seg-3', start: 32.1, end: 34.2, text: 'Circling with hate' },
+        ],
+        sceneSegments: [
+          {
+            id: 'scene-1',
+            startTime: 0,
+            endTime: 0.16,
+            lyrics: 'You',
+            visualPrompt: 'Opening silhouette.',
+            blocks: [{ id: 'seg-1', startTime: 0, endTime: 0.16, text: 'You' }],
+          },
+          {
+            id: 'scene-2',
+            startTime: 30,
+            endTime: 34.2,
+            lyrics: 'Are haunted on\nCircling with hate',
+            visualPrompt: 'Shadow corridor.',
+            blocks: [
+              { id: 'seg-2', startTime: 30, endTime: 32.1, text: 'Are haunted on' },
+              { id: 'seg-3', startTime: 32.1, endTime: 34.2, text: 'Circling with hate' },
+            ],
+          },
+        ],
+      },
+    }
+
+    vi.stubGlobal('fetch', vi.fn(async (url, options = {}) => {
+      const target = String(url)
+      if (target.includes('/generation/job-del-pill/confirm-scenes') && options.method === 'POST') {
+        confirmPayload = JSON.parse(options.body)
+        return jsonResponse({ success: true, data: { jobId: 'job-del-pill', status: 'PROCESSING', scenesConfirmed: confirmPayload.scenes.length } })
+      }
+      return jsonResponse({ success: true, data: mockJob })
+    }))
+    vi.stubGlobal('alert', vi.fn())
+
+    render(
+      <MemoryRouter initialEntries={['/creator/generation/job-del-pill']}>
+        <AuthProvider>
+          <Routes>
+            <Route element={<GenerationProgress />} path="/creator/generation/:id" />
+          </Routes>
+        </AuthProvider>
+      </MemoryRouter>
+    )
+
+    expect(await screen.findByText('You')).toBeInTheDocument()
+
+    // Clear first pill text to blank and save — should remove the pill rather than leave a ghost pill
+    const editButtons = screen.getAllByRole('button', { name: 'Edit lyric block' })
+    fireEvent.click(editButtons[0])
+    fireEvent.change(screen.getByDisplayValue('You'), { target: { value: '   ' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save lyric block' }))
+    expect(screen.queryByText('You')).not.toBeInTheDocument()
+
+    // Delete second pill directly using Delete lyric block button
+    const deletePillButtons = screen.getAllByRole('button', { name: 'Delete lyric block' })
+    fireEvent.click(deletePillButtons[0])
+    expect(screen.queryByText('Are haunted on')).not.toBeInTheDocument()
+    expect(screen.getByText('Circling with hate')).toBeInTheDocument()
+
+    // Confirm and verify transcriptionSegments only keeps the remaining pill
+    const confirmButtons = screen.getAllByRole('button', { name: /Confirm & Generate Images/i })
+    fireEvent.click(confirmButtons[0])
+
+    await waitFor(() => expect(confirmPayload).not.toBeNull())
+    expect(confirmPayload.transcriptionSegments).toHaveLength(1)
+    expect(confirmPayload.transcriptionSegments[0].text).toBe('Circling with hate')
+  })
+
+  it('confirms deletion of a non-empty opening scene, drops its transcription entry, and extends adjacent instrumental scene to 0.00s', async () => {
+    let confirmPayload = null
+
+    const mockJob = {
+      id: 'job-del-scene',
+      songId: 'song-del-scene',
+      status: 'AWAITING_REVIEW',
+      song: {
+        id: 'song-del-scene',
+        title: 'Bad Apple',
+        artist: 'Touhou, Cristina Vee',
+        transcriptionSegments: [
+          { id: 'seg-1', start: 0, end: 0.16, text: 'You' },
+          { id: 'seg-2', start: 30, end: 32.1, text: 'Are haunted on I continue' },
+        ],
+        sceneSegments: [
+          {
+            id: 'scene-1',
+            startTime: 0,
+            endTime: 0.16,
+            lyrics: 'You',
+            visualPrompt: 'Opening blip.',
+            blocks: [{ id: 'seg-1', startTime: 0, endTime: 0.16, text: 'You' }],
+          },
+          {
+            id: 'scene-2',
+            startTime: 0.16,
+            endTime: 4.66,
+            lyrics: '[Instrumental Buildup]',
+            visualPrompt: 'Carousel rings.',
+            blocks: [],
+          },
+          {
+            id: 'scene-3',
+            startTime: 30,
+            endTime: 32.1,
+            lyrics: 'Are haunted on I continue',
+            visualPrompt: 'Shadow corridor.',
+            blocks: [{ id: 'seg-2', startTime: 30, endTime: 32.1, text: 'Are haunted on I continue' }],
+          },
+        ],
+      },
+    }
+
+    vi.stubGlobal('fetch', vi.fn(async (url, options = {}) => {
+      const target = String(url)
+      if (target.includes('/generation/job-del-scene/confirm-scenes') && options.method === 'POST') {
+        confirmPayload = JSON.parse(options.body)
+        return jsonResponse({ success: true, data: { jobId: 'job-del-scene', status: 'PROCESSING', scenesConfirmed: confirmPayload.scenes.length } })
+      }
+      return jsonResponse({ success: true, data: mockJob })
+    }))
+    vi.stubGlobal('alert', vi.fn())
+
+    render(
+      <MemoryRouter initialEntries={['/creator/generation/job-del-scene']}>
+        <AuthProvider>
+          <Routes>
+            <Route element={<GenerationProgress />} path="/creator/generation/:id" />
+          </Routes>
+        </AuthProvider>
+      </MemoryRouter>
+    )
+
+    expect(await screen.findByText('You')).toBeInTheDocument()
+
+    // Click Delete on Scene 1 — should show inline confirmation because it has a non-empty pill
+    const deleteButtons = screen.getAllByRole('button', { name: 'Delete' })
+    expect(deleteButtons[0]).not.toBeDisabled()
+    fireEvent.click(deleteButtons[0])
+    expect(screen.getByText('Remove scene & lyrics?')).toBeInTheDocument()
+
+    // Confirm deletion
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm' }))
+    expect(screen.queryByText('You')).not.toBeInTheDocument()
+    expect(screen.getByText('0.00s – 4.66s')).toBeInTheDocument()
+
+    // Submit and verify scene bounds and transcriptionSegments
+    const confirmButtons = screen.getAllByRole('button', { name: /Confirm & Generate Images/i })
+    fireEvent.click(confirmButtons[0])
+
+    await waitFor(() => expect(confirmPayload).not.toBeNull())
+    expect(confirmPayload.scenes).toHaveLength(2)
+    expect(confirmPayload.scenes[0].start_time).toBe(0)
+    expect(confirmPayload.scenes[0].end_time).toBe(4.66)
+    expect(confirmPayload.transcriptionSegments).toHaveLength(1)
+    expect(confirmPayload.transcriptionSegments[0].text).toBe('Are haunted on I continue')
+  })
 })

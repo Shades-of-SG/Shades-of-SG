@@ -15,6 +15,7 @@ const {
     buildTimedSegmentsFromWords,
     chunkWordsForAi,
     DEFAULT_TRANSCRIPTION_MODEL,
+    filterWhisperHallucinations,
     formatLyricsDraft,
     getTranscriptionConfigStatus,
     isPromptEcho,
@@ -521,6 +522,38 @@ describe('transcription service', () => {
             detectedLanguage: 'Malay',
             detectedLanguages: ['Malay'],
             detectedOtherLanguages: [],
+        });
+    });
+
+    test('filters isolated leading/trailing Whisper hallucinations while preserving short real lyrics', () => {
+        const input = [
+            { start: 0, end: 0.16, text: 'You' },
+            { start: 30, end: 32.1, text: 'Are haunted on I continue' },
+            { start: 42.2, end: 42.94, text: 'Break free' },
+            { start: 92.7, end: 93.34, text: 'Am I sad' },
+            { start: 207.92, end: 210.04, text: 'And it all would fade to black' },
+            { start: 219.74, end: 219.82, text: 'Thanks for watching!' },
+        ];
+
+        const filtered = filterWhisperHallucinations(input);
+        expect(filtered.map((s) => s.text)).toEqual([
+            'Are haunted on I continue',
+            'Break free',
+            'Am I sad',
+            'And it all would fade to black',
+        ]);
+    });
+
+    test('throws 422 no usable vocals when Whisper returns only boilerplate hallucination', async () => {
+        mockSuccessfulTranscription({
+            duration: 18,
+            text: 'Thanks for watching!',
+            segments: [{ start: 17.5, end: 18.0, text: 'Thanks for watching!' }],
+        });
+
+        await expect(transcribeTestAudio()).rejects.toMatchObject({
+            status: 422,
+            message: expect.stringMatching(/no usable vocals/i),
         });
     });
 });
