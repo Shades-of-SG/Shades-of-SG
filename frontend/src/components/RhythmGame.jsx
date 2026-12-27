@@ -11,6 +11,7 @@ import { publishBeatmap, saveBeatmapSettings } from '../services/beatmapService'
 import { trackAnalyticsEvent } from '../services/analyticsService'
 import { storePendingScoreClaim } from '../services/pendingScoreClaim'
 import { applyJudgement, calculateWeightedAccuracy, completeHold, createStats } from '../utils/rhythmScoring'
+import { getDefaultLengthMode, readLengthModeOverride, SHORT_RUN_FADE_MS, sliceBeatmapForLength, writeLengthModeOverride } from '../utils/rhythmLength'
 import { getNoteProgress, getSongTimeMs, getTimingJudgement, isMissed, JUDGEMENT_WINDOWS } from '../utils/rhythmTiming'
 import { resolveKineticLyricsScript } from '../utils/kineticLyricsResolver'
 import RhythmKineticStage from './rhythm/RhythmKineticStage'
@@ -28,6 +29,18 @@ const LYRIC_FX_MODES = [
   { key: 'subtle', label: 'Subtle' },
   { key: 'off', label: 'Off' },
 ]
+const LENGTH_OPTIONS = [
+  { key: 'short', label: '1 Min' },
+  { key: 'full', label: 'Full Song' },
+]
+
+function formatSourceLabel(source) {
+  if (source === 'AUDIO') return 'Audio Sync'
+  if (source === 'AI') return 'AI'
+  if (source === 'FALLBACK') return 'Basic'
+  if (source === 'MANUAL') return 'Manual'
+  return '—'
+}
 
 function readReducedMotion() {
   if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false
@@ -126,7 +139,7 @@ function resizeCanvas(canvas) {
 
 function drawGame(canvas, notes, songTimeMs, difficulty, pressedLanes, noteSpeed = 1, options = {}) {
   if (!canvas) return
-  const { direction = 'down', lyricFxMode = 'full', showKeyLabels = true } = options
+  const { bpm = null, direction = 'down', lyricFxMode = 'full', showKeyLabels = true } = options
   const laneColors = getLaneFillColors(lyricFxMode)
   const { context, height, width } = resizeCanvas(canvas)
   const laneWidth = width / 4
@@ -217,7 +230,7 @@ function drawGame(canvas, notes, songTimeMs, difficulty, pressedLanes, noteSpeed
 
   for (const note of notes) {
     if (!['pending', 'holding'].includes(note.status)) continue
-    const progress = getNoteProgress(note.startMs, songTimeMs, difficulty, noteSpeed)
+    const progress = getNoteProgress(note.startMs, songTimeMs, difficulty, noteSpeed, bpm)
     if (note.status !== 'holding' && (progress < -0.1 || progress > 1.22)) continue
     const lane = LANES[note.lane]
     const x = note.lane * laneWidth + laneWidth * 0.1
@@ -225,6 +238,7 @@ function drawGame(canvas, notes, songTimeMs, difficulty, pressedLanes, noteSpeed
     let headY = getNoteY(progress, hitLineY, height, direction)
     if (note.type === 'hold') {
       const geometry = getHoldRenderGeometry(note, songTimeMs, difficulty, noteSpeed, hitLineY, {
+        bpm,
         canvasHeight: height,
         direction,
       })
@@ -286,12 +300,31 @@ export default function RhythmGame() {
   const [volume, setVolume] = useState(() => Number(localStorage.getItem('rhythmVolume') || 0.8))
   const [backgroundMode, setBackgroundMode] = useState(() => localStorage.getItem(BACKGROUND_MODE_KEY) === 'purple' ? 'purple' : 'video')
   const [lyricFxMode, setLyricFxMode] = useState(readInitialLyricFxMode)
+  const [lengthOverride, setLengthOverride] = useState(() => readLengthModeOverride())
   const [isReducedMotion, setIsReducedMotion] = useState(readReducedMotion)
   const [previewOffsetMs, setPreviewOffsetMs] = useState(0)
   const [savedPreviewOffsetMs, setSavedPreviewOffsetMs] = useState(0)
   const [previewMessage, setPreviewMessage] = useState('')
   const [previewBusy, setPreviewBusy] = useState(false)
   const [isHoloboxPortrait, setIsHoloboxPortrait] = useState(readHoloboxPortrait)
+
+  const lengthMode = lengthOverride || getDefaultLengthMode({ user, isHoloboxPortrait })
+  const activeBeatmap = useMemo(() => sliceBeatmapForLength(beatmap, lengthMode), [beatmap, lengthMode])
+  const lengthModeRef = useRef(lengthMode)
+  const activeBeatmapRef = useRef(activeBeatmap)
+  const volumeRef = useRef(volume)
+
+  useEffect(() => {
+    lengthModeRef.current = lengthMode
+  }, [lengthMode])
+
+  useEffect(() => {
+    activeBeatmapRef.current = activeBeatmap
+  }, [activeBeatmap])
+
+  useEffect(() => {
+    volumeRef.current = volume
+  }, [volume])
 
   const renderOptions = useMemo(() => ({
     direction: isHoloboxPortrait ? 'up' : 'down',
@@ -375,7 +408,10 @@ export default function RhythmGame() {
       const pressedLanes = new Set([...pressedKeysRef.current].map((key) => (
         typeof key === 'number' ? key : LANES.findIndex((lane) => lane.key === key)
       )))
-      drawGame(canvas, notesRef.current, songTimeRef.current, difficulty, pressedLanes, noteSpeed, renderOptions)
+      drawGame(canvas, notesRef.current, songTimeRef.current, difficulty, pressedLanes, noteSpeed, {
+        ...renderOptions,
+        bpm: activeBeatmapRef.current?.bpm ?? null,
+      })
     }
     const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(redraw)
 
@@ -390,9 +426,9 @@ export default function RhythmGame() {
     }
   }, [difficulty, noteSpeed, renderOptions])
 
-  const totalNotes = beatmap?.notes.length || 0
+  const totalNotes = activeBeatmap?.notes.length || 0
   const accuracy = calculateWeightedAccuracy(stats.earnedAccuracyPoints, stats.maximumAccuracyPoints)
-  const progress = Math.min(100, (songTimeMs / Math.max(beatmap?.durationMs || 1, 1)) * 100)
+  const progress = Math.min(100, (songTimeMs / Math.max(activeBeatmap?.effectiveDurationMs || activeBeatmap?.durationMs || 1, 1)) * 100)
   const showVideoBackground = backgroundMode === 'video' && Boolean(song?.videoUrl)
 
   const syncStats = useCallback((next) => { statsRef.current = next; setStats(next) }, [])
@@ -411,6 +447,7 @@ export default function RhythmGame() {
     if (audioRef.current) {
       seekingRef.current = true
       audioRef.current.currentTime = 0
+      audioRef.current.volume = Math.max(0, Math.min(1, volumeRef.current))
       window.setTimeout(() => { seekingRef.current = false }, 0)
     }
     if (videoRef.current) videoRef.current.currentTime = 0
@@ -428,7 +465,10 @@ export default function RhythmGame() {
     setCountdown(null)
     setJudgement('READY')
     setPhase('ready')
-    drawGame(canvasRef.current, freshNotes, 0, difficulty, pressedKeysRef.current, noteSpeed, renderOptions)
+    drawGame(canvasRef.current, freshNotes, 0, difficulty, pressedKeysRef.current, noteSpeed, {
+      ...renderOptions,
+      bpm: sourceBeatmap?.bpm ?? null,
+    })
   }, [clearStagePunch, difficulty, noteSpeed, renderOptions, syncStats])
 
   useEffect(() => {
@@ -436,19 +476,38 @@ export default function RhythmGame() {
     fetchSongDetails(songId, { preview, signal: controller.signal, token }).then(async (details) => [details, await loadBeatmap(details, difficulty, { preview, signal: controller.signal, token })])
       .then(([details, nextBeatmap]) => {
         if (controller.signal.aborted) return
+        const nextActive = sliceBeatmapForLength(nextBeatmap, lengthModeRef.current)
+        activeBeatmapRef.current = nextActive
         setSong(details)
         setBeatmap(nextBeatmap)
         setPreviewOffsetMs(nextBeatmap.offsetMs || 0)
         setSavedPreviewOffsetMs(nextBeatmap.offsetMs || 0)
         setError('')
-        resetRun(nextBeatmap)
+        resetRun(nextActive)
         setLoadingState('ready')
       })
       .catch((nextError) => {
-        if (!controller.signal.aborted && nextError.name !== 'AbortError') { setBeatmap(null); setError(nextError.message); setLoadingState('error'); resetRun(null) }
+        if (!controller.signal.aborted && nextError.name !== 'AbortError') { activeBeatmapRef.current = null; setBeatmap(null); setError(nextError.message); setLoadingState('error'); resetRun(null) }
       })
     return () => controller.abort()
   }, [difficulty, preview, resetRun, songId, token])
+
+  useEffect(() => {
+    if (!beatmap || phase !== 'ready' || loadingState !== 'ready') return
+    const nextActive = sliceBeatmapForLength(beatmap, lengthMode)
+    const prevActive = activeBeatmapRef.current
+    if (
+      prevActive
+      && prevActive.id === nextActive.id
+      && prevActive.notes.length === nextActive.notes.length
+      && prevActive.isShortRun === nextActive.isShortRun
+      && prevActive.effectiveDurationMs === nextActive.effectiveDurationMs
+    ) {
+      return
+    }
+    activeBeatmapRef.current = nextActive
+    resetRun(nextActive)
+  }, [beatmap, lengthMode, loadingState, phase, resetRun])
 
   const finishGame = useCallback(() => {
     if (finishedRef.current || !totalNotes || statsRef.current.processed < 1) return
@@ -562,9 +621,24 @@ export default function RhythmGame() {
           changed = true
         }
       }
+      const currentActive = activeBeatmapRef.current
+      if (currentActive?.isShortRun) {
+        if (now >= currentActive.effectiveDurationMs) {
+          if (audioRef.current) audioRef.current.volume = Math.max(0, Math.min(1, volumeRef.current))
+          finishAtAudioEnd()
+          return
+        }
+        if (now >= currentActive.fadeStartMs && audioRef.current) {
+          const fadeRatio = 1 - Math.min(1, (now - currentActive.fadeStartMs) / SHORT_RUN_FADE_MS)
+          audioRef.current.volume = Math.max(0, Math.min(1, volumeRef.current * fadeRatio))
+        }
+      }
       if (changed) setSongTimeMs(now)
       else setSongTimeMs(now)
-      drawGame(canvasRef.current, notesRef.current, now, difficulty, new Set([...pressedKeysRef.current].map((key) => typeof key === 'number' ? key : LANES.findIndex((lane) => lane.key === key))), noteSpeed, renderOptions)
+      drawGame(canvasRef.current, notesRef.current, now, difficulty, new Set([...pressedKeysRef.current].map((key) => typeof key === 'number' ? key : LANES.findIndex((lane) => lane.key === key))), noteSpeed, {
+        ...renderOptions,
+        bpm: currentActive?.bpm ?? null,
+      })
       if (videoRef.current && Math.abs(videoRef.current.currentTime - audioRef.current.currentTime) > 0.2) {
         videoRef.current.currentTime = audioRef.current.currentTime
       }
@@ -572,7 +646,7 @@ export default function RhythmGame() {
     }
     animationRef.current = requestAnimationFrame(tick)
     return () => cancelAnimationFrame(animationRef.current)
-  }, [beatmap?.offsetMs, difficulty, finishGame, noteSpeed, phase, preview, previewOffsetMs, renderOptions, showJudgement, syncStats, updateNote])
+  }, [beatmap?.offsetMs, difficulty, finishAtAudioEnd, noteSpeed, phase, preview, previewOffsetMs, renderOptions, showJudgement, syncStats, updateNote])
 
   const pauseGame = useCallback(() => {
     if (phase !== 'playing') return
@@ -593,6 +667,7 @@ export default function RhythmGame() {
   const startPlayback = useCallback(async () => {
     if (!audioRef.current) { setError('This song has no playable audio source.'); return }
     audioRef.current.currentTime = 0
+    audioRef.current.volume = Math.max(0, Math.min(1, volumeRef.current))
     if (videoRef.current) videoRef.current.currentTime = 0
     try {
       await audioRef.current.play()
@@ -615,19 +690,19 @@ export default function RhythmGame() {
     } finally {
       if (audioRef.current) audioRef.current.muted = false
     }
-    resetRun(beatmap)
+    resetRun(activeBeatmap)
     if (!preview) trackAnalyticsEvent('RHYTHM_GAME_STARTED', { metadata: { difficulty }, songId: song?.id || songId }, token).catch(() => {})
     setPhase('countdown')
     const values = ['3', '2', '1', 'Go']
     setCountdown(values[0])
     values.slice(1).forEach((value, index) => timersRef.current.push(window.setTimeout(() => setCountdown(value), (index + 1) * 700)))
     timersRef.current.push(window.setTimeout(() => { setCountdown(null); startPlayback() }, values.length * 700))
-  }, [beatmap, difficulty, loadingState, preview, resetRun, song?.id, songId, startPlayback, token])
+  }, [activeBeatmap, beatmap, difficulty, loadingState, preview, resetRun, song?.id, songId, startPlayback, token])
 
   const requestRestart = useCallback(() => {
     if (phase === 'playing' && !window.confirm('Restart this run? Your current score will be lost.')) return
-    resetRun(beatmap)
-  }, [beatmap, phase, resetRun])
+    resetRun(activeBeatmap)
+  }, [activeBeatmap, phase, resetRun])
 
   const requestExit = useCallback(() => {
     if (phase === 'playing' && !window.confirm('Exit this run? Your current score will be lost.')) return
@@ -654,10 +729,13 @@ export default function RhythmGame() {
 
   useEffect(() => () => { cancelAnimationFrame(animationRef.current); clearStagePunch(); timersRef.current.forEach(clearTimeout); clearTimeout(judgementTimerRef.current) }, [clearStagePunch])
 
-  const details = useMemo(
-    () => `${beatmap?.generationSource || '—'} map · ${totalNotes} notes · ${isHoloboxPortrait ? 'Touch lanes' : 'D F J K'}`,
-    [beatmap, isHoloboxPortrait, totalNotes],
-  )
+  const details = useMemo(() => {
+    const sourceText = formatSourceLabel(beatmap?.generationSource)
+    const bpmText = beatmap?.bpm ? `${Math.round(beatmap.bpm)} BPM` : null
+    const lengthText = activeBeatmap?.isShortRun ? '1 Min' : null
+    const controlsText = isHoloboxPortrait ? 'Touch lanes' : 'D F J K'
+    return [sourceText, bpmText, lengthText, `${totalNotes} notes`, controlsText].filter(Boolean).join(' · ')
+  }, [activeBeatmap?.isShortRun, beatmap, isHoloboxPortrait, totalNotes])
 
   useEffect(() => {
     if (audioRef.current) audioRef.current.volume = Math.max(0, Math.min(1, volume))
@@ -681,6 +759,11 @@ export default function RhythmGame() {
     localStorage.setItem(LYRIC_FX_MODE_KEY, mode)
     if (mode !== 'full') clearStagePunch()
   }, [clearStagePunch])
+
+  const selectLengthMode = useCallback((mode) => {
+    writeLengthModeOverride(mode)
+    setLengthOverride(mode)
+  }, [])
 
   const protectPlaybackPosition = useCallback(() => {
     const audio = audioRef.current
@@ -757,6 +840,23 @@ export default function RhythmGame() {
             <p>Difficulty</p>
             <div className="difficulty-control">{DIFFICULTIES.map((level) => <button className={difficulty === level ? 'active' : ''} disabled={!['ready'].includes(phase) || loadingState === 'loading'} key={level} onClick={() => { setLoadingState('loading'); setError(''); setDifficulty(level) }} type="button">{level}</button>)}</div>
             <fieldset className="background-control">
+              <legend>Length</legend>
+              <div className="background-options">
+                {LENGTH_OPTIONS.map((option) => (
+                  <button
+                    aria-pressed={lengthMode === option.key}
+                    className={lengthMode === option.key ? 'is-active' : ''}
+                    disabled={!['ready'].includes(phase) || loadingState === 'loading'}
+                    key={option.key}
+                    onClick={() => selectLengthMode(option.key)}
+                    type="button"
+                  >
+                    {option.label}
+                  </button>
+                ))}
+              </div>
+            </fieldset>
+            <fieldset className="background-control">
               <legend>Background</legend>
               <div className="background-options">
                 <button aria-pressed={!showVideoBackground} className={!showVideoBackground ? 'is-active' : ''} onClick={() => selectBackground('purple')} type="button">Purple</button>
@@ -786,7 +886,7 @@ export default function RhythmGame() {
           </aside>
         </div>
         {error && <p className="game-message" role="alert">{error}</p>}
-        {phase === 'ready' && <section className="pregame-overlay"><p className="eyebrow">{loadingState === 'loading' ? 'Loading stored chart' : loadingState === 'error' ? 'Chart unavailable' : preview ? 'Draft Preview' : 'Ready'}</p><h1>{song?.title || 'Rhythm game'}</h1><span>{difficulty.toUpperCase()}</span>{isHoloboxPortrait && loadingState === 'ready' ? <p className="rhythm-holobox-hint">Tap each lane as notes rise into the top target bar.</p> : null}<button className="overlay-start-button" disabled={loadingState !== 'ready'} onClick={startCountdown} type="button"><Play aria-hidden="true" /> Start</button></section>}
+        {phase === 'ready' && <section className="pregame-overlay"><p className="eyebrow">{loadingState === 'loading' ? 'Loading stored chart' : loadingState === 'error' ? 'Chart unavailable' : preview ? 'Draft Preview' : 'Ready'}</p><h1>{song?.title || 'Rhythm game'}</h1><span>{activeBeatmap?.isShortRun ? `${difficulty.toUpperCase()} · 1 MIN` : difficulty.toUpperCase()}</span>{isHoloboxPortrait && loadingState === 'ready' ? <p className="rhythm-holobox-hint">Tap each lane as notes rise into the top target bar.</p> : null}<button className="overlay-start-button" disabled={loadingState !== 'ready'} onClick={startCountdown} type="button"><Play aria-hidden="true" /> Start</button></section>}
         {phase === 'countdown' && <section aria-live="assertive" className="countdown-overlay">{countdown}</section>}
         {phase === 'paused' && <section className="pause-overlay"><p className="eyebrow">Paused</p><h1>Take a breath</h1><p>{isHoloboxPortrait ? 'Tap Resume when you’re ready.' : 'Press Space or Escape to resume.'}</p><div><button onClick={resumeGame} type="button"><Play aria-hidden="true" /> Resume</button><button onClick={requestRestart} type="button"><RotateCcw aria-hidden="true" /> Restart</button></div></section>}
         <div aria-label={`${Math.round(progress)}% through song`} aria-valuemax="100" aria-valuemin="0" aria-valuenow={Math.round(progress)} className="game-progress" role="progressbar"><span style={{ width: `${progress}%` }} /></div>

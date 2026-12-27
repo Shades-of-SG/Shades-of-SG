@@ -12,8 +12,16 @@ import {
 } from '../../services/beatmapService'
 
 const DIFFICULTIES = ['EASY', 'MEDIUM', 'HARD']
-const EMPTY = DIFFICULTIES.map((difficulty) => ({ difficulty, bpm: null, draft: null, failed: null, generatedAt: null, generationSource: null, holdNoteCount: 0, noteCount: 0, offsetMs: 0, published: null, status: 'NOT_CREATED', version: 0 }))
+const EMPTY = DIFFICULTIES.map((difficulty) => ({ difficulty, bpm: null, draft: null, failed: null, generatedAt: null, generationSource: null, holdNoteCount: 0, isOriginalPace: false, noteCount: 0, offsetMs: 0, published: null, status: 'NOT_CREATED', version: 0 }))
 const STATUS_LABELS = { DRAFT: 'Draft', FAILED: 'Failed', GENERATING: 'Generating', NOT_CREATED: 'Not created', PUBLISHED: 'Published' }
+
+function formatSourceLabel(source) {
+  if (source === 'AUDIO') return 'Audio Sync'
+  if (source === 'AI') return 'AI'
+  if (source === 'FALLBACK') return 'Basic'
+  if (source === 'MANUAL') return 'Manual'
+  return '—'
+}
 
 const KINETIC_VIBES = [
   { key: 'auto', label: 'Auto (AI Picks)', description: 'Blends styles to match song energy' },
@@ -117,7 +125,7 @@ export default function RhythmBeatmapPanel({ songId, songStatus = 'DRAFT', token
   return (
     <section className="studio-card studio-beatmap-panel" aria-labelledby="rhythm-beatmap-title">
       <header className="studio-card__header studio-card__header--spread">
-        <div className="studio-card__title"><Music4 aria-hidden="true" /><div><h2 id="rhythm-beatmap-title">Rhythm Game</h2><p>Create an optional interactive beatmap for this song.</p></div></div>
+        <div className="studio-card__title"><Music4 aria-hidden="true" /><div><h2 id="rhythm-beatmap-title">Rhythm Game</h2><p>Analyzes the song&rsquo;s real tempo &amp; beats to generate all 3 synced levels.</p></div></div>
         <button className="studio-button studio-button--secondary" disabled={!songId || busy} onClick={() => perform('ALL', () => generateAllBeatmaps(songId, token, 'AI', { vibe: selectedVibe }))} type="button"><Sparkles aria-hidden="true" /> {activeRequest === 'ALL' ? 'Generating all…' : 'Generate All'}</button>
       </header>
 
@@ -132,7 +140,8 @@ export default function RhythmBeatmapPanel({ songId, songStatus = 'DRAFT', token
       <div className="studio-beatmap-difficulties" aria-label="Beatmap difficulty" role="tablist">
         {beatmaps.map((row) => {
           const status = activeRequest.startsWith(`${row.difficulty}:`) || activeRequest === 'ALL' ? 'GENERATING' : row.status
-          return <button aria-selected={selectedDifficulty === row.difficulty} className={selectedDifficulty === row.difficulty ? 'is-selected' : ''} disabled={busy} key={row.difficulty} onClick={() => setSelectedDifficulty(row.difficulty)} role="tab" type="button"><strong>{row.difficulty[0]}{row.difficulty.slice(1).toLowerCase()}</strong><span className={`studio-beatmap-status is-${status.toLowerCase().replace('_', '-')}`}>{STATUS_LABELS[status]}</span>{row.published && (row.draft || row.failed) ? <small>Published version remains live</small> : null}</button>
+          const isOriginalPace = Boolean(row.draft?.isOriginalPace ?? row.published?.isOriginalPace ?? row.isOriginalPace)
+          return <button aria-selected={selectedDifficulty === row.difficulty} className={selectedDifficulty === row.difficulty ? 'is-selected' : ''} disabled={busy} key={row.difficulty} onClick={() => setSelectedDifficulty(row.difficulty)} role="tab" type="button"><strong>{row.difficulty[0]}{row.difficulty.slice(1).toLowerCase()}</strong><span className={`studio-beatmap-status is-${status.toLowerCase().replace('_', '-')}`}>{STATUS_LABELS[status]}</span>{isOriginalPace ? <span className="studio-beatmap-original-badge">Original pace</span> : null}{row.published && (row.draft || row.failed) ? <small>Published version remains live</small> : null}</button>
         })}
       </div>
 
@@ -141,7 +150,8 @@ export default function RhythmBeatmapPanel({ songId, songStatus = 'DRAFT', token
         <div><span>Notes</span><strong>{selectedMap.noteCount || 0}</strong></div>
         <div><span>Hold notes</span><strong>{selectedMap.holdNoteCount || 0}</strong></div>
         <div><span>BPM</span><strong>{selectedMap.bpm || '—'}</strong></div>
-        <div><span>Source</span><strong>{selectedMap.generationSource || '—'}</strong></div>
+        <div><span>Source</span><strong>{formatSourceLabel(selectedMap.generationSource)}</strong></div>
+        <div><span>Chart role</span><strong>{selectedMap.isOriginalPace ? 'Original pace' : selectedMap.noteCount ? 'Derived tier' : '—'}</strong></div>
         <div><span>Last generated</span><strong>{formatDate(selectedMap.generatedAt)}</strong></div>
       </div>}
 

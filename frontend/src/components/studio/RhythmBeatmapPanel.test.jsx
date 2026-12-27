@@ -105,4 +105,27 @@ describe('Studio Rhythm Beatmap panel', () => {
     await waitFor(() => expect(mocks.generateKineticLyrics).toHaveBeenCalledWith('song-1', 'creator-token', 'nightcore_glow'))
     expect(await screen.findByText('AI regeneration failed; existing AI Lyric FX was preserved.')).toBeInTheDocument()
   })
+
+  it('displays Audio Sync source label and Original pace badge on the anchor tier', async () => {
+    const audioDraft = {
+      bpm: 142,
+      generatedAt: '2026-07-12T10:00:00.000Z',
+      generationSource: 'AUDIO',
+      holdNoteCount: 6,
+      isOriginalPace: true,
+      noteCount: 180,
+      offsetMs: 0,
+      status: 'DRAFT',
+      version: 1,
+    }
+    mocks.getBeatmapOverview.mockResolvedValue(overview([
+      missing('EASY'),
+      row({ ...audioDraft, draft: audioDraft, status: 'DRAFT' }),
+      missing('HARD'),
+    ]))
+    renderPanel()
+
+    expect(await screen.findByText('Audio Sync')).toBeInTheDocument()
+    expect(screen.getAllByText('Original pace').length).toBeGreaterThanOrEqual(2)
+  })
 })

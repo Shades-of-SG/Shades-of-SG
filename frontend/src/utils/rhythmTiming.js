@@ -15,10 +15,14 @@ export function getTimingJudgement(errorMs) {
   return 'MISS'
 }
 
-export function getNoteProgress(startMs, songTimeMs, difficulty = 'medium', noteSpeed = 1) {
+export function getNoteProgress(startMs, songTimeMs, difficulty = 'medium', noteSpeed = 1, bpm = null) {
   const baseApproachMs = RHYTHM_CONFIG[difficulty]?.approachDurationMs || RHYTHM_CONFIG.medium.approachDurationMs
   const safeSpeed = Math.max(0.75, Math.min(1.5, Number(noteSpeed) || 1))
-  const approachDurationMs = baseApproachMs / safeSpeed
+  const numericBpm = Number(bpm)
+  const tempoFactor = Number.isFinite(numericBpm) && numericBpm >= 40 && numericBpm <= 300
+    ? Math.max(0.85, Math.min(1.25, Math.pow(numericBpm / 115, 0.35)))
+    : 1
+  const approachDurationMs = baseApproachMs / (safeSpeed * tempoFactor)
   return 1 - (startMs - songTimeMs) / approachDurationMs
 }
 

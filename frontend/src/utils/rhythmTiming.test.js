@@ -16,4 +16,8 @@ describe('rhythm timing', () => {
     expect(getNoteProgress(2000, 200, 'medium', 1.5)).toBeLessThan(getNoteProgress(2000, 200, 'medium', 1))
     expect(getTimingJudgement(70)).toBe('GREAT')
   })
+  it('scales approach speed gently with BPM while keeping null BPM identical to default', () => {
+    expect(getNoteProgress(2000, 1000, 'medium', 1, null)).toBe(getNoteProgress(2000, 1000, 'medium', 1))
+    expect(getNoteProgress(2000, 1000, 'medium', 1, 160)).toBeLessThan(getNoteProgress(2000, 1000, 'medium', 1, 80))
+  })
 })

@@ -16,9 +16,9 @@ export function getNoteY(progress, hitLineY, canvasHeight = 0, direction = 'down
 }
 
 export function getHoldRenderGeometry(note, songTimeMs, difficulty, noteSpeed, hitLineY, options = {}) {
-  const { canvasHeight = 0, direction = 'down' } = options
-  const headProgress = getNoteProgress(note.startMs, songTimeMs, difficulty, noteSpeed)
-  const tailProgress = getNoteProgress(note.endMs, songTimeMs, difficulty, noteSpeed)
+  const { bpm = null, canvasHeight = 0, direction = 'down' } = options
+  const headProgress = getNoteProgress(note.startMs, songTimeMs, difficulty, noteSpeed, bpm)
+  const tailProgress = getNoteProgress(note.endMs, songTimeMs, difficulty, noteSpeed, bpm)
   const rawHeadY = getNoteY(headProgress, hitLineY, canvasHeight, direction)
   const rawTailY = getNoteY(tailProgress, hitLineY, canvasHeight, direction)
   const headY = note.status === 'holding' ? hitLineY : rawHeadY

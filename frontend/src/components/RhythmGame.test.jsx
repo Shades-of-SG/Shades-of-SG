@@ -367,4 +367,87 @@ describe('RhythmGame controls and lifecycle', () => {
     expect(await screen.findByRole('button', { name: 'Subtle' })).toHaveAttribute('aria-pressed', 'true')
     expect(document.querySelector('main.rhythm-page')).toHaveClass('lyric-fx-subtle')
   })
+
+  it('defaults Length to Full Song on desktop and 1 Min on Holobox portrait or OH@gmail.com', async () => {
+    const longChart = {
+      ...chart('medium'),
+      durationMs: 180000,
+      notes: [
+        { id: 'early', lane: 0, startMs: 1000, status: 'pending', type: 'tap' },
+        { id: 'late', lane: 1, startMs: 120000, status: 'pending', type: 'tap' },
+      ],
+    }
+    mocks.loadBeatmap.mockResolvedValue(longChart)
+
+    // Desktop guest -> Full Song
+    renderGame()
+    expect(await screen.findByRole('button', { name: 'Full Song' })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByRole('button', { name: '1 Min' })).toHaveAttribute('aria-pressed', 'false')
+    cleanup()
+
+    // OH@gmail.com -> 1 Min
+    localStorage.setItem('authToken', 'oh-token')
+    localStorage.setItem('authUser', JSON.stringify({ id: 'oh-1', email: 'OH@gmail.com', role: 'REGISTERED' }))
+    vi.stubGlobal('fetch', vi.fn(async () => ({
+      ok: true,
+      json: async () => ({ profile: { displayName: 'OH', userId: 'oh-1' } }),
+    })))
+    renderGame()
+    expect(await screen.findByRole('button', { name: '1 Min' })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByText('MEDIUM · 1 MIN')).toBeInTheDocument()
+    cleanup()
+
+    // Holobox portrait guest -> 1 Min
+    localStorage.clear()
+    vi.stubGlobal('matchMedia', vi.fn((query) => ({
+      addEventListener: vi.fn(),
+      addListener: vi.fn(),
+      matches: query === HOLOBOX_MEDIA_QUERY,
+      media: query,
+      removeEventListener: vi.fn(),
+      removeListener: vi.fn(),
+    })))
+    renderGame()
+    expect(await screen.findByRole('button', { name: '1 Min' })).toHaveAttribute('aria-pressed', 'true')
+  })
+
+  it('slices notes and auto-finishes cleanly at the 1 Min cutoff', async () => {
+    let nextFrame
+    mocks.loadBeatmap.mockResolvedValueOnce({
+      ...chart('medium'),
+      bpm: 120,
+      durationMs: 180000,
+      generationSource: 'AUDIO',
+      notes: [
+        { id: 'n1', lane: 0, startMs: 1000, status: 'pending', type: 'tap' },
+        { id: 'n2', lane: 1, startMs: 120000, status: 'pending', type: 'tap' },
+      ],
+    })
+    renderGame()
+
+    const oneMin = await screen.findByRole('button', { name: '1 Min' })
+    fireEvent.click(oneMin)
+    expect(oneMin).toHaveAttribute('aria-pressed', 'true')
+    expect(await screen.findByText('MEDIUM · 1 MIN')).toBeInTheDocument()
+
+    const start = await screen.findByRole('button', { name: 'Start' })
+    const audio = document.querySelector('audio')
+    vi.useFakeTimers()
+    vi.stubGlobal('requestAnimationFrame', vi.fn((callback) => { nextFrame = callback; return 1 }))
+
+    await act(async () => {
+      fireEvent.click(start)
+      await Promise.resolve()
+      vi.advanceTimersByTime(2800)
+      await Promise.resolve()
+    })
+
+    Object.defineProperty(audio, 'currentTime', { configurable: true, value: 60.5, writable: true })
+    await act(async () => nextFrame?.())
+
+    expect(screen.getByText('Results screen')).toBeInTheDocument()
+    expect(JSON.parse(sessionStorage.getItem('shades-of-sg:pending-rhythm-score-claim'))).toMatchObject({
+      totalNotes: 1,
+    })
+  })
 })

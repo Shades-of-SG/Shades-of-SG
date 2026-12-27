@@ -29,6 +29,7 @@ function publicBeatmap(row) {
     id: row.id, songId: row.songId, difficulty: row.difficulty, version: row.version,
     bpm: row.bpm === null ? null : Number(row.bpm), offsetMs: row.offsetMs,
     durationMs: row.durationMs, notes: row.notes, generationSource: row.generationSource,
+    isOriginalPace: Boolean(row.isOriginalPace),
     status: row.status, generatedAt: row.generatedAt, publishedAt: row.publishedAt,
   }
 }
@@ -39,7 +40,7 @@ function summaryRow(row, includeError = false) {
   return {
     id: row.id, status: row.status, version: row.version,
     bpm: row.bpm === null ? null : Number(row.bpm), offsetMs: row.offsetMs,
-    generationSource: row.generationSource, noteCount: notes.length,
+    generationSource: row.generationSource, isOriginalPace: Boolean(row.isOriginalPace), noteCount: notes.length,
     holdNoteCount: notes.filter((note) => note.type === 'hold').length,
     generatedAt: row.generatedAt, publishedAt: row.publishedAt,
     ...(includeError && row.status === 'FAILED' && row.errorMessage ? { errorMessage: row.errorMessage } : {}),
@@ -55,7 +56,7 @@ function difficultySummary(difficulty, rows, isOwner) {
   return {
     difficulty, status: current?.status || 'NOT_CREATED',
     draft: summaryRow(draft), published: summaryRow(published), failed: summaryRow(failed, true),
-    ...(current ? summaryRow(current, true) : { bpm: null, generatedAt: null, generationSource: null, holdNoteCount: 0, noteCount: 0, offsetMs: 0, publishedAt: null, version: 0 }),
+    ...(current ? summaryRow(current, true) : { bpm: null, generatedAt: null, generationSource: null, holdNoteCount: 0, isOriginalPace: false, noteCount: 0, offsetMs: 0, publishedAt: null, version: 0 }),
   }
 }
 
@@ -113,8 +114,39 @@ function safeGenerationError() {
 
 async function generatedProposal(song, difficulty, mode) {
   const durationMs = Math.round(Number(song.durationSecs) * 1000)
-  if (mode === 'BASIC') return { beatmap: generateFallbackBeatmap({ songId: song.id, difficulty, durationMs, bpm: song.bpm }), source: 'FALLBACK', aiError: null }
+  if (mode === 'BASIC') {
+    return {
+      beatmap: generateFallbackBeatmap({ songId: song.id, difficulty, durationMs, bpm: song.bpm }),
+      source: 'FALLBACK',
+      isOriginalPace: difficulty === 'MEDIUM',
+      aiError: null,
+    }
+  }
   return beatmapGenerator.generateBeatmap(song, difficulty)
+}
+
+async function saveGeneratedDraft(song, difficulty, proposal) {
+  const maximumVersion = await RhythmBeatmap.max('version', { where: { songId: song.id, difficulty } })
+  return sequelize.transaction(async (transaction) => {
+    await RhythmBeatmap.destroy({ where: { songId: song.id, difficulty, status: { [Op.in]: ['DRAFT', 'FAILED'] } }, transaction })
+    return RhythmBeatmap.create({
+      songId: song.id, difficulty, version: Number(maximumVersion || 0) + 1,
+      bpm: proposal.beatmap.bpm, offsetMs: proposal.beatmap.offsetMs,
+      durationMs: Math.round(Number(song.durationSecs) * 1000), notes: proposal.beatmap.notes,
+      generationSource: proposal.source, isOriginalPace: Boolean(proposal.isOriginalPace),
+      status: 'DRAFT', generatedAt: new Date(), errorMessage: proposal.aiError,
+    }, { transaction })
+  })
+}
+
+async function saveFailedDraft(song, difficulty) {
+  const maximumVersion = await RhythmBeatmap.max('version', { where: { songId: song.id, difficulty } }).catch(() => 0)
+  await RhythmBeatmap.destroy({ where: { songId: song.id, difficulty, status: 'FAILED' } }).catch(() => {})
+  await RhythmBeatmap.create({
+    songId: song.id, difficulty, version: Number(maximumVersion || 0) + 1,
+    durationMs: Math.round(Number(song.durationSecs) * 1000), notes: [],
+    generationSource: 'FALLBACK', isOriginalPace: false, status: 'FAILED', errorMessage: safeGenerationError(),
+  }).catch(() => {})
 }
 
 async function generateForSong(song, difficulty, mode = 'AI') {
@@ -128,20 +160,9 @@ async function generateForSong(song, difficulty, mode = 'AI') {
       if (cloned) return cloned
     }
     const proposal = await generatedProposal(song, difficulty, mode)
-    const maximumVersion = await RhythmBeatmap.max('version', { where: { songId: song.id, difficulty } })
-    return sequelize.transaction(async (transaction) => {
-      await RhythmBeatmap.destroy({ where: { songId: song.id, difficulty, status: { [Op.in]: ['DRAFT', 'FAILED'] } }, transaction })
-      return RhythmBeatmap.create({
-        songId: song.id, difficulty, version: Number(maximumVersion || 0) + 1,
-        bpm: proposal.beatmap.bpm, offsetMs: proposal.beatmap.offsetMs,
-        durationMs: Math.round(Number(song.durationSecs) * 1000), notes: proposal.beatmap.notes,
-        generationSource: proposal.source, status: 'DRAFT', generatedAt: new Date(), errorMessage: proposal.aiError,
-      }, { transaction })
-    })
+    return await saveGeneratedDraft(song, difficulty, proposal)
   } catch (error) {
-    const maximumVersion = await RhythmBeatmap.max('version', { where: { songId: song.id, difficulty } }).catch(() => 0)
-    await RhythmBeatmap.destroy({ where: { songId: song.id, difficulty, status: 'FAILED' } }).catch(() => {})
-    await RhythmBeatmap.create({ songId: song.id, difficulty, version: Number(maximumVersion || 0) + 1, durationMs: Math.round(Number(song.durationSecs) * 1000), notes: [], generationSource: 'FALLBACK', status: 'FAILED', errorMessage: safeGenerationError() }).catch(() => {})
+    await saveFailedDraft(song, difficulty)
     throw error
   } finally { activeGenerations.delete(key) }
 }
@@ -265,16 +286,67 @@ async function generateAllBeatmaps(req, res, next) {
     if (!vibe) return res.status(400).json({ message: 'vibe must be auto, minimal_tiktok, hero_3d_edit, or nightcore_glow' })
 
     // SQLite uses one write connection in local development. Running three
-    // transactions concurrently makes them collide, so generate each distinct
+    // transactions concurrently makes them collide, so save each distinct
     // difficulty in order while still collecting partial failures.
     const settled = []
-    for (const difficulty of DIFFICULTIES) {
-      try {
-        settled.push({ status: 'fulfilled', value: await generateForSong(song, difficulty, mode) })
-      } catch (error) {
-        settled.push({ reason: error, status: 'rejected' })
+    let originalDifficulty = 'MEDIUM'
+    let resolvedBpm = null
+
+    if (mode === 'BASIC') {
+      for (const difficulty of DIFFICULTIES) {
+        try {
+          const row = await generateForSong(song, difficulty, mode)
+          if (difficulty === 'MEDIUM') resolvedBpm = row.bpm === null ? null : Number(row.bpm)
+          settled.push({ status: 'fulfilled', value: row })
+        } catch (error) {
+          settled.push({ reason: error, status: 'rejected' })
+        }
+      }
+    } else {
+      const demoScenario = await findScenarioByActiveSongId(song.id)
+      const hasDemoBeatmaps = Boolean(demoScenario?.snapshot?.beatmaps)
+      if (hasDemoBeatmaps) {
+        for (const difficulty of DIFFICULTIES) {
+          try {
+            const row = await generateForSong(song, difficulty, mode)
+            if (row.isOriginalPace) originalDifficulty = difficulty
+            if (resolvedBpm === null && row.bpm !== null) resolvedBpm = Number(row.bpm)
+            settled.push({ status: 'fulfilled', value: row })
+          } catch (error) {
+            settled.push({ reason: error, status: 'rejected' })
+          }
+        }
+      } else {
+        const keys = DIFFICULTIES.map((difficulty) => `${song.id}:${difficulty}`)
+        const busyKey = keys.find((key) => activeGenerations.has(key))
+        if (busyKey) {
+          return res.status(409).json({ message: 'Beatmap generation is already in progress.' })
+        }
+        keys.forEach((key) => activeGenerations.add(key))
+        try {
+          const suite = await beatmapGenerator.generateBeatmapSuite(song)
+          originalDifficulty = suite.originalDifficulty
+          resolvedBpm = suite.bpm === null || suite.bpm === undefined ? null : Number(suite.bpm)
+          for (const difficulty of DIFFICULTIES) {
+            try {
+              const row = await saveGeneratedDraft(song, difficulty, {
+                beatmap: suite.beatmaps[difficulty],
+                source: suite.source,
+                isOriginalPace: difficulty === suite.originalDifficulty,
+                aiError: suite.aiError,
+              })
+              settled.push({ status: 'fulfilled', value: row })
+            } catch (error) {
+              await saveFailedDraft(song, difficulty)
+              settled.push({ reason: error, status: 'rejected' })
+            }
+          }
+        } finally {
+          keys.forEach((key) => activeGenerations.delete(key))
+        }
       }
     }
+
     let kineticResult = null
     if (shouldGenerateKinetic) {
       try {
@@ -288,6 +360,8 @@ async function generateAllBeatmaps(req, res, next) {
     return res.status(failed.length ? 207 : 201).json({
       beatmaps,
       failed,
+      originalDifficulty,
+      bpm: resolvedBpm,
       kineticLyrics: kineticResult?.summary || summarizeKineticLyrics(song.rhythmKineticLyrics, song.transcriptionSegments),
       message: failed.length ? `Generation failed for: ${failed.join(', ')}` : 'All beatmap drafts generated.',
     })

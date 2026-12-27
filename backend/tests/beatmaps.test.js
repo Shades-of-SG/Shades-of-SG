@@ -261,3 +261,32 @@ test('generate all includes kineticLyrics summary without failing basic beatmap 
     isStale: false,
   })
 })
+
+test('generate all with audio suite persists AUDIO source, shared bpm, and isOriginalPace on the anchor tier', async () => {
+  const suiteSpy = jest.spyOn(beatmapGenerator, 'generateBeatmapSuite').mockResolvedValueOnce({
+    source: 'AUDIO',
+    bpm: 138,
+    originalDifficulty: 'HARD',
+    aiError: null,
+    beatmaps: {
+      EASY: { difficulty: 'EASY', bpm: 138, offsetMs: 0, notes: [{ id: 'e1', lane: 0, startMs: 1000, type: 'tap' }] },
+      MEDIUM: { difficulty: 'MEDIUM', bpm: 138, offsetMs: 0, notes: [{ id: 'm1', lane: 0, startMs: 1000, type: 'tap' }, { id: 'm2', lane: 2, startMs: 1435, type: 'tap' }] },
+      HARD: { difficulty: 'HARD', bpm: 138, offsetMs: 0, notes: [{ id: 'h1', lane: 0, startMs: 1000, type: 'tap' }, { id: 'h2', lane: 1, startMs: 1217, type: 'tap' }, { id: 'h3', lane: 3, startMs: 1435, type: 'tap' }] },
+    },
+  })
+
+  const response = await request(app)
+    .post(`/api/songs/${song.id}/beatmaps/generate-all`)
+    .set(auth(creator))
+    .send({ mode: 'AI' })
+
+  expect(response.status).toBe(201)
+  expect(suiteSpy).toHaveBeenCalledTimes(1)
+  expect(response.body.originalDifficulty).toBe('HARD')
+  expect(response.body.bpm).toBe(138)
+
+  const byDiff = Object.fromEntries(response.body.beatmaps.map((row) => [row.difficulty, row]))
+  expect(byDiff.EASY).toMatchObject({ generationSource: 'AUDIO', bpm: 138, isOriginalPace: false })
+  expect(byDiff.MEDIUM).toMatchObject({ generationSource: 'AUDIO', bpm: 138, isOriginalPace: false })
+  expect(byDiff.HARD).toMatchObject({ generationSource: 'AUDIO', bpm: 138, isOriginalPace: true })
+})

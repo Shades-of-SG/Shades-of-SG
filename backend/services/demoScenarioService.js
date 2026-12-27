@@ -170,6 +170,7 @@ async function captureSongAsScenario({ creatorId, songId, label, triggerUrl }) {
         durationMs: chosen.durationMs,
         notes: Array.isArray(chosen.notes) ? chosen.notes : [],
         generationSource: chosen.generationSource || 'AI',
+        isOriginalPace: Boolean(chosen.isOriginalPace),
       }
     }
   }
@@ -654,6 +655,7 @@ async function cloneDemoBeatmap(scenario, song, difficulty) {
       durationMs: snap.durationMs || Math.round(Number(song.durationSecs || 0) * 1000),
       notes: Array.isArray(snap.notes) ? snap.notes : [],
       generationSource: snap.generationSource || 'AI',
+      isOriginalPace: Boolean(snap.isOriginalPace),
       status: 'DRAFT',
       generatedAt: new Date(),
       errorMessage: null,
