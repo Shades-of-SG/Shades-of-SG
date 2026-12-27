@@ -1,6 +1,8 @@
 import { useState, useRef, useEffect, useCallback, useMemo } from 'react'
 import { Play, Pause, SkipBack, SkipForward, Maximize, Minimize, Subtitles } from 'lucide-react'
 import { getActiveCaptionText, normalizeCaptionSegments } from '../../utils/captions'
+import { getActiveSceneFrameIndex, normalizeSceneFrames, resolveSceneFrameAspectRatio } from '../../utils/sceneFrames'
+import useSceneFramePlayback from '../../hooks/useSceneFramePlayback'
 import './CustomVideoPlayer.css'
 
 /**
@@ -22,16 +24,38 @@ function formatTime(secs) {
   return `${m}:${s.toString().padStart(2, '0')}`
 }
 
-export default function CustomVideoPlayer({ src, transcriptionSegments = null, poster, aspectRatio = null, onPlay, onPause }) {
-  const videoRef = useRef(null)
+export default function CustomVideoPlayer({
+  src,
+  audioSrc = '',
+  sceneFrames = null,
+  transcriptionSegments = null,
+  poster,
+  aspectRatio = null,
+  onPlay,
+  onPause,
+}) {
+  const mediaRef = useRef(null)
   const wrapperRef = useRef(null)
+  const lastFrameIndexRef = useRef(0)
 
   const [isPlaying, setIsPlaying] = useState(false)
+  const [hasStarted, setHasStarted] = useState(false)
   const [currentTime, setCurrentTime] = useState(0)
   const [duration, setDuration] = useState(0)
   const [detectedAspectRatio, setDetectedAspectRatio] = useState(null)
   const [showCaptions, setShowCaptions] = useState(true)
   const [isFullscreen, setIsFullscreen] = useState(false)
+
+  const normalizedFrames = useMemo(
+    () => normalizeSceneFrames(sceneFrames),
+    [sceneFrames]
+  )
+  const useSceneFrameMode = normalizedFrames.length > 0 && Boolean(audioSrc)
+  const { activeIndex, activeUrl, previousUrl, isTransitioning } = useSceneFramePlayback(
+    normalizedFrames,
+    currentTime,
+    { enabled: useSceneFrameMode, overrideUrl: !hasStarted && poster ? poster : '' }
+  )
 
   const effectiveAspectRatio = aspectRatio || detectedAspectRatio || '16:9'
 
@@ -75,11 +99,31 @@ export default function CustomVideoPlayer({ src, transcriptionSegments = null, p
     setShowControls(true)
     if (controlsTimeoutRef.current) clearTimeout(controlsTimeoutRef.current)
     controlsTimeoutRef.current = setTimeout(() => {
-      if (videoRef.current && !videoRef.current.paused) {
+      if (mediaRef.current && !mediaRef.current.paused) {
         setShowControls(false)
       }
     }, 2500)
   }, [])
+
+  useEffect(() => {
+    if (!useSceneFrameMode || !isPlaying) return undefined
+    let rafId = null
+    const tick = () => {
+      const media = mediaRef.current
+      if (media && !media.paused) {
+        const nextIdx = getActiveSceneFrameIndex(normalizedFrames, media.currentTime)
+        if (nextIdx !== lastFrameIndexRef.current) {
+          lastFrameIndexRef.current = nextIdx
+          setCurrentTime(media.currentTime)
+        }
+      }
+      rafId = requestAnimationFrame(tick)
+    }
+    rafId = requestAnimationFrame(tick)
+    return () => {
+      if (rafId !== null) cancelAnimationFrame(rafId)
+    }
+  }, [useSceneFrameMode, isPlaying, normalizedFrames])
 
   useEffect(() => {
     if (!isPlaying) {
@@ -101,12 +145,12 @@ export default function CustomVideoPlayer({ src, transcriptionSegments = null, p
 
   // ── Playback controls ──
   const togglePlay = useCallback(async () => {
-    if (!videoRef.current) return
-    if (!videoRef.current.paused) {
-      videoRef.current.pause()
+    if (!mediaRef.current) return
+    if (!mediaRef.current.paused) {
+      mediaRef.current.pause()
     } else {
       try {
-        await videoRef.current.play()
+        await mediaRef.current.play()
       } catch {
         // play() rejected (e.g. user hasn't interacted with the page yet)
       }
@@ -114,24 +158,40 @@ export default function CustomVideoPlayer({ src, transcriptionSegments = null, p
   }, [])
 
   const handleSkipBack = useCallback(() => {
-    if (!videoRef.current) return
-    videoRef.current.currentTime = Math.max(0, videoRef.current.currentTime - 5)
-  }, [])
+    if (!mediaRef.current) return
+    const nextTime = Math.max(0, mediaRef.current.currentTime - 5)
+    mediaRef.current.currentTime = nextTime
+    setHasStarted(true)
+    if (useSceneFrameMode) {
+      lastFrameIndexRef.current = getActiveSceneFrameIndex(normalizedFrames, nextTime)
+      setCurrentTime(nextTime)
+    }
+  }, [useSceneFrameMode, normalizedFrames])
 
   const handleSkipForward = useCallback(() => {
-    if (!videoRef.current) return
-    videoRef.current.currentTime = Math.min(
-      videoRef.current.duration || 0,
-      videoRef.current.currentTime + 5
+    if (!mediaRef.current) return
+    const nextTime = Math.min(
+      mediaRef.current.duration || 0,
+      mediaRef.current.currentTime + 5
     )
-  }, [])
+    mediaRef.current.currentTime = nextTime
+    setHasStarted(true)
+    if (useSceneFrameMode) {
+      lastFrameIndexRef.current = getActiveSceneFrameIndex(normalizedFrames, nextTime)
+      setCurrentTime(nextTime)
+    }
+  }, [useSceneFrameMode, normalizedFrames])
 
   const handleSeek = useCallback((e) => {
     const t = Number(e.target.value)
-    if (!videoRef.current || !Number.isFinite(t)) return
-    videoRef.current.currentTime = t
+    if (!mediaRef.current || !Number.isFinite(t)) return
+    mediaRef.current.currentTime = t
+    setHasStarted(true)
+    if (useSceneFrameMode) {
+      lastFrameIndexRef.current = getActiveSceneFrameIndex(normalizedFrames, t)
+    }
     setCurrentTime(t)
-  }, [])
+  }, [useSceneFrameMode, normalizedFrames])
 
   // ── Keyboard shortcuts ──
   useEffect(() => {
@@ -180,30 +240,88 @@ export default function CustomVideoPlayer({ src, transcriptionSegments = null, p
       ref={wrapperRef}
       style={{ cursor: cursorStyle }}
     >
-      {/* ── Video Element ── */}
-      <div className="custom-video-player__stage" data-aspect-ratio={effectiveAspectRatio}>
-        <video
-          className={`custom-video-player__video${isFullscreen ? ' is-fullscreen' : ''}`}
-          data-aspect-ratio={effectiveAspectRatio}
-          onClick={togglePlay}
-          onEnded={() => { setIsPlaying(false); setCurrentTime(0) }}
-          onLoadedMetadata={(e) => {
-            setDuration(e.currentTarget.duration)
-            setCurrentTime(0)
-            const { videoWidth, videoHeight } = e.currentTarget
-            if (videoWidth > 0 && videoHeight > 0) {
-              const ratio = videoWidth / videoHeight
-              setDetectedAspectRatio(ratio < 0.78 ? '9:16' : ratio <= 1.25 ? '1:1' : '16:9')
-            }
-          }}
-          onPause={() => { setIsPlaying(false); onPause?.() }}
-          onPlay={() => { setIsPlaying(true); onPlay?.() }}
-          onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
-          playsInline
-          poster={poster}
-          ref={videoRef}
-          src={src}
-        />
+      {/* ── Media Element (full-res scene frames + audio, or video fallback) ── */}
+      <div className={`custom-video-player__stage${isFullscreen ? ' is-fullscreen' : ''}`} data-aspect-ratio={effectiveAspectRatio}>
+        {useSceneFrameMode ? (
+          <>
+            <audio
+              onEnded={() => {
+                setIsPlaying(false)
+                setCurrentTime(0)
+                lastFrameIndexRef.current = 0
+              }}
+              onLoadedMetadata={(e) => {
+                setDuration(e.currentTarget.duration)
+                setCurrentTime(0)
+                lastFrameIndexRef.current = 0
+              }}
+              onPause={() => { setIsPlaying(false); onPause?.() }}
+              onPlay={() => { setHasStarted(true); setIsPlaying(true); onPlay?.() }}
+              onTimeUpdate={(e) => {
+                const nextTime = e.currentTarget.currentTime
+                lastFrameIndexRef.current = getActiveSceneFrameIndex(normalizedFrames, nextTime)
+                setCurrentTime(nextTime)
+              }}
+              preload="metadata"
+              ref={mediaRef}
+              src={audioSrc}
+            />
+            <div
+              className="custom-video-player__frame-stage"
+              data-testid="scene-frame-stage"
+              onClick={togglePlay}
+            >
+              {previousUrl && previousUrl !== activeUrl && (
+                <img
+                  alt=""
+                  aria-hidden="true"
+                  className="custom-video-player__frame-img custom-video-player__frame-img--prev"
+                  decoding="async"
+                  src={previousUrl}
+                />
+              )}
+              {activeUrl && (
+                <img
+                  alt="Music video scene"
+                  className={`custom-video-player__frame-img custom-video-player__frame-img--active${isTransitioning ? ' is-entering' : ''}`}
+                  decoding="async"
+                  fetchPriority={activeIndex <= 0 ? 'high' : undefined}
+                  key={activeUrl}
+                  onLoad={(e) => {
+                    if (aspectRatio) return
+                    const { naturalWidth, naturalHeight } = e.currentTarget
+                    if (naturalWidth > 0 && naturalHeight > 0) {
+                      setDetectedAspectRatio(resolveSceneFrameAspectRatio(null, naturalWidth, naturalHeight))
+                    }
+                  }}
+                  src={activeUrl}
+                />
+              )}
+            </div>
+          </>
+        ) : (
+          <video
+            className={`custom-video-player__video${isFullscreen ? ' is-fullscreen' : ''}`}
+            data-aspect-ratio={effectiveAspectRatio}
+            onClick={togglePlay}
+            onEnded={() => { setIsPlaying(false); setCurrentTime(0) }}
+            onLoadedMetadata={(e) => {
+              setDuration(e.currentTarget.duration)
+              setCurrentTime(0)
+              const { videoWidth, videoHeight } = e.currentTarget
+              if (videoWidth > 0 && videoHeight > 0) {
+                setDetectedAspectRatio(resolveSceneFrameAspectRatio(null, videoWidth, videoHeight))
+              }
+            }}
+            onPause={() => { setIsPlaying(false); onPause?.() }}
+            onPlay={() => { setHasStarted(true); setIsPlaying(true); onPlay?.() }}
+            onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
+            playsInline
+            poster={poster}
+            ref={mediaRef}
+            src={src}
+          />
+        )}
 
         {/* ── Caption Overlay ── */}
         {showCaptions && activeCaptionText && (

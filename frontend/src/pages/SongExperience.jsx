@@ -204,6 +204,9 @@ export default function SongExperience() {
           {/* Custom Video Player */}
           <div className="section-card se-video-frame">
             <CustomVideoPlayer
+              aspectRatio={song.videoAspectRatio || null}
+              audioSrc={song.audioUrl || ''}
+              key={song.id}
               onPause={() => setIsPlaying(false)}
               onPlay={() => {
                 setIsPlaying(true)
@@ -211,6 +214,7 @@ export default function SongExperience() {
                 trackAnalyticsEvent('SONG_PLAYBACK_STARTED', { songId: song.id }, token).catch(() => {})
               }}
               poster={song.coverImageUrl}
+              sceneFrames={song.sceneFrames}
               src={song.videoUrl || song.audioUrl}
               transcriptionSegments={song.transcriptionSegments}
             />

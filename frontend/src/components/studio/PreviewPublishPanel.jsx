@@ -59,6 +59,7 @@ function ChecklistIcon({ done }) {
 }
 
 export default function PreviewPublishPanel({
+  aspectRatio = null,
   audioSrc = '',
   artist = '',
   description = '',
@@ -68,7 +69,9 @@ export default function PreviewPublishPanel({
   lyrics = '',
   mediaType = '',
   moods = [],
+  playbackAudioSrc = '',
   poster = '',
+  sceneFrames = null,
   theme = '',
   title = '',
   transcriptionSegments = null,
@@ -90,7 +93,8 @@ export default function PreviewPublishPanel({
   const youtubeEmbedUrl = audioSrc ? '' : getYoutubeEmbedUrl(effectiveYoutubeLink)
   const audioProgress = audioDuration ? (audioCurrentTime / audioDuration) * 100 : 0
   const hasMediaPreview = Boolean(audioSrc || youtubeEmbedUrl)
-  const isAiPreviewReady = Boolean(isVideoMedia && audioSrc)
+  const hasSceneFrameVideo = Array.isArray(sceneFrames) && sceneFrames.length > 0 && Boolean(playbackAudioSrc)
+  const isAiPreviewReady = Boolean((isVideoMedia && audioSrc) || hasSceneFrameVideo)
   const visibilityLabel = publishMode === 'now' ? 'Public on publish' : 'Scheduled public release'
   const publishDateHelp = useMemo(() => {
     if (publishMode === 'scheduled' && scheduledAt) {
@@ -243,9 +247,12 @@ export default function PreviewPublishPanel({
             <div className="studio-publish-preview__media-shell">
               <div className="studio-publish-preview__media">
                 <div className="studio-publish-preview__badge">Official Music Video</div>
-                {isVideoMedia && audioSrc ? (
+                {(isVideoMedia && audioSrc) || hasSceneFrameVideo ? (
                   <CustomVideoPlayer
+                    aspectRatio={aspectRatio}
+                    audioSrc={playbackAudioSrc}
                     poster={poster || undefined}
+                    sceneFrames={sceneFrames}
                     src={audioSrc}
                     transcriptionSegments={transcriptionSegments}
                   />

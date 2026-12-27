@@ -14,6 +14,8 @@ import { applyJudgement, calculateWeightedAccuracy, completeHold, createStats } 
 import { getDefaultLengthMode, readLengthModeOverride, SHORT_RUN_FADE_MS, sliceBeatmapForLength, writeLengthModeOverride } from '../utils/rhythmLength'
 import { getNoteProgress, getSongTimeMs, getTimingJudgement, isMissed, JUDGEMENT_WINDOWS } from '../utils/rhythmTiming'
 import { resolveKineticLyricsScript } from '../utils/kineticLyricsResolver'
+import { getActiveSceneFrameIndex, normalizeSceneFrames } from '../utils/sceneFrames'
+import useSceneFramePlayback from '../hooks/useSceneFramePlayback'
 import RhythmKineticStage from './rhythm/RhythmKineticStage'
 
 const LANES = [
@@ -285,6 +287,8 @@ export default function RhythmGame() {
   const finishedRef = useRef(false)
   const judgementTimerRef = useRef(null)
   const seekingRef = useRef(false)
+  const sceneFramesRef = useRef([])
+  const lastBgFrameIndexRef = useRef(0)
   const [song, setSong] = useState(null)
   const [beatmap, setBeatmap] = useState(null)
   const [difficulty, setDifficulty] = useState(() => DIFFICULTIES.includes(requestedDifficulty) ? requestedDifficulty : 'medium')
@@ -294,6 +298,7 @@ export default function RhythmGame() {
   const [countdown, setCountdown] = useState(null)
   const [stats, setStats] = useState(createStats())
   const [songTimeMs, setSongTimeMs] = useState(0)
+  const [backgroundTimeSecs, setBackgroundTimeSecs] = useState(0)
   const [judgement, setJudgement] = useState('READY')
   const [detailsOpen, setDetailsOpen] = useState(false)
   const [noteSpeed, setNoteSpeed] = useState(() => Number(localStorage.getItem('rhythmNoteSpeed') || 1))
@@ -429,7 +434,21 @@ export default function RhythmGame() {
   const totalNotes = activeBeatmap?.notes.length || 0
   const accuracy = calculateWeightedAccuracy(stats.earnedAccuracyPoints, stats.maximumAccuracyPoints)
   const progress = Math.min(100, (songTimeMs / Math.max(activeBeatmap?.effectiveDurationMs || activeBeatmap?.durationMs || 1, 1)) * 100)
-  const showVideoBackground = backgroundMode === 'video' && Boolean(song?.videoUrl)
+  const sceneFrames = useMemo(() => normalizeSceneFrames(song?.sceneFrames), [song?.sceneFrames])
+  const hasSceneFrames = sceneFrames.length > 0
+  const hasVideoVisuals = hasSceneFrames || Boolean(song?.videoUrl)
+  const showVideoBackground = backgroundMode === 'video' && hasVideoVisuals
+  const showSceneFrameBackground = showVideoBackground && hasSceneFrames
+  const showMp4Background = showVideoBackground && !hasSceneFrames && Boolean(song?.videoUrl)
+  const {
+    activeUrl: bgActiveUrl,
+    previousUrl: bgPreviousUrl,
+    isTransitioning: isBgFrameTransitioning,
+  } = useSceneFramePlayback(sceneFrames, backgroundTimeSecs, { enabled: showSceneFrameBackground })
+
+  useEffect(() => {
+    sceneFramesRef.current = sceneFrames
+  }, [sceneFrames])
 
   const syncStats = useCallback((next) => { statsRef.current = next; setStats(next) }, [])
   const showJudgement = useCallback((label) => {
@@ -459,9 +478,11 @@ export default function RhythmGame() {
     songTimeRef.current = 0
     audioTimeRef.current = 0
     beatHitPulseRef.current = 0
+    lastBgFrameIndexRef.current = 0
     clearStagePunch()
     syncStats(createStats(freshNotes.length))
     setSongTimeMs(0)
+    setBackgroundTimeSecs(0)
     setCountdown(null)
     setJudgement('READY')
     setPhase('ready')
@@ -639,7 +660,13 @@ export default function RhythmGame() {
         ...renderOptions,
         bpm: currentActive?.bpm ?? null,
       })
-      if (videoRef.current && Math.abs(videoRef.current.currentTime - audioRef.current.currentTime) > 0.2) {
+      if (sceneFramesRef.current.length > 0) {
+        const nextBgIdx = getActiveSceneFrameIndex(sceneFramesRef.current, audioRef.current.currentTime)
+        if (nextBgIdx !== lastBgFrameIndexRef.current) {
+          lastBgFrameIndexRef.current = nextBgIdx
+          setBackgroundTimeSecs(audioRef.current.currentTime)
+        }
+      } else if (videoRef.current && Math.abs(videoRef.current.currentTime - audioRef.current.currentTime) > 0.2) {
         videoRef.current.currentTime = audioRef.current.currentTime
       }
       animationRef.current = requestAnimationFrame(tick)
@@ -744,14 +771,19 @@ export default function RhythmGame() {
   useEffect(() => {
     const video = videoRef.current
     const audio = audioRef.current
-    if (!showVideoBackground || !video || !audio) return
+    if (!showMp4Background || !video || !audio) return
     video.currentTime = audio.currentTime
     if (phase === 'playing') video.play().catch(() => {})
-  }, [phase, showVideoBackground])
+  }, [phase, showMp4Background])
 
   const selectBackground = useCallback((mode) => {
     setBackgroundMode(mode)
     localStorage.setItem(BACKGROUND_MODE_KEY, mode)
+    if (mode === 'video' && audioRef.current) {
+      const currentSecs = audioRef.current.currentTime || 0
+      lastBgFrameIndexRef.current = getActiveSceneFrameIndex(sceneFramesRef.current, currentSecs)
+      setBackgroundTimeSecs(currentSecs)
+    }
   }, [])
 
   const selectLyricFx = useCallback((mode) => {
@@ -794,7 +826,23 @@ export default function RhythmGame() {
 
   return (
     <main className={`rhythm-page ${showVideoBackground ? 'has-video-background' : 'video-fallback'} lyric-fx-${lyricFxMode}`} ref={pageRef}>
-      {showVideoBackground && <video aria-hidden="true" className="rhythm-background-video" loop muted playsInline ref={videoRef} src={song.videoUrl} />}
+      {showSceneFrameBackground && (
+        <div aria-hidden="true" className="rhythm-background-video rhythm-background-frames" data-testid="rhythm-background-frames">
+          {bgPreviousUrl && bgPreviousUrl !== bgActiveUrl && (
+            <img alt="" className="rhythm-background-frame rhythm-background-frame--prev" decoding="async" src={bgPreviousUrl} />
+          )}
+          {bgActiveUrl && (
+            <img
+              alt=""
+              className={`rhythm-background-frame rhythm-background-frame--active${isBgFrameTransitioning ? ' is-entering' : ''}`}
+              decoding="async"
+              key={bgActiveUrl}
+              src={bgActiveUrl}
+            />
+          )}
+        </div>
+      )}
+      {showMp4Background && <video aria-hidden="true" className="rhythm-background-video" loop muted playsInline ref={videoRef} src={song.videoUrl} />}
       {song?.audioUrl && <audio onEnded={finishAtAudioEnd} onSeeking={protectPlaybackPosition} preload="auto" ref={audioRef} src={song.audioUrl} />}
       <div className="rhythm-video-overlay" />
       {lyricFxMode !== 'off' && (
@@ -860,9 +908,9 @@ export default function RhythmGame() {
               <legend>Background</legend>
               <div className="background-options">
                 <button aria-pressed={!showVideoBackground} className={!showVideoBackground ? 'is-active' : ''} onClick={() => selectBackground('purple')} type="button">Purple</button>
-                <button aria-pressed={showVideoBackground} className={showVideoBackground ? 'is-active' : ''} disabled={!song?.videoUrl} onClick={() => selectBackground('video')} title={song?.videoUrl ? 'Use the song music video as the background' : 'No music video is available for this song'} type="button">Music video</button>
+                <button aria-pressed={showVideoBackground} className={showVideoBackground ? 'is-active' : ''} disabled={!hasVideoVisuals} onClick={() => selectBackground('video')} title={hasVideoVisuals ? 'Use the song music video as the background' : 'No music video is available for this song'} type="button">Music video</button>
               </div>
-              {!song?.videoUrl && loadingState !== 'loading' ? <small>Music video unavailable for this song.</small> : null}
+              {!hasVideoVisuals && loadingState !== 'loading' ? <small>Music video unavailable for this song.</small> : null}
             </fieldset>
             <fieldset className="background-control lyric-fx-control">
               <legend>Lyric FX</legend>

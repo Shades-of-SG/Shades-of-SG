@@ -3743,6 +3743,44 @@ a.rw-discussion-author:hover strong { color: #7040db; text-decoration: underline
   z-index: 0;
 }
 
+.rhythm-background-frames {
+  background: #050412;
+  overflow: hidden;
+}
+
+.rhythm-background-frame {
+  height: 100%;
+  inset: 0;
+  object-fit: cover;
+  pointer-events: none;
+  position: absolute;
+  user-select: none;
+  width: 100%;
+}
+
+.rhythm-background-frame--prev {
+  z-index: 0;
+}
+
+.rhythm-background-frame--active {
+  z-index: 1;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .rhythm-background-frame--active.is-entering {
+    animation: rhythm-bg-frame-fade 240ms ease-out both;
+  }
+}
+
+@keyframes rhythm-bg-frame-fade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
 .rhythm-video-overlay {
   background: rgba(0, 0, 0, 0.7);
   inset: 0;

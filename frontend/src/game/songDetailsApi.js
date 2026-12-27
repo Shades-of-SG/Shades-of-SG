@@ -32,7 +32,11 @@ export async function fetchSongDetails(songId, { preview = false, signal, token 
       song.imageUrl ||
       '',
     title: song.title || 'Untitled song',
+    videoAspectRatio: song.videoAspectRatio || song.video_aspect_ratio || null,
     videoUrl: song.video_url || song.videoUrl || '',
+    sceneFrames: Array.isArray(song.sceneFrames)
+      ? song.sceneFrames
+      : (Array.isArray(song.scene_frames) ? song.scene_frames : []),
     transcriptionSegments: Array.isArray(song.transcriptionSegments)
       ? song.transcriptionSegments
       : (Array.isArray(song.transcription_segments) ? song.transcription_segments : []),

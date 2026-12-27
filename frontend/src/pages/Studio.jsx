@@ -623,6 +623,7 @@ export default function Studio() {
           />
 
           <PreviewPublishPanel
+            aspectRatio={song?.videoAspectRatio || null}
             audioSrc={
               audioPreviewUrl ||
               song?.videoUrl ||
@@ -639,7 +640,9 @@ export default function Studio() {
               (song?.videoUrl ? 'video' : 'audio')
             }
             moods={selectedMoods}
+            playbackAudioSrc={song?.audioUrl || ''}
             poster={coverImageUrl || song?.coverImageUrl || ''}
+            sceneFrames={selectedMediaFile ? [] : (song?.sceneFrames || [])}
             theme={formData.theme}
             title={formData.title}
             transcriptionSegments={transcriptionSegments}

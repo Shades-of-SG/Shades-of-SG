@@ -272,6 +272,82 @@ async function listPublicSongs(req, res, next) {
     } catch (error) { return next(error); }
 }
 
+const SCENE_FRAMES_INCLUDE = {
+    model: SceneSegment,
+    as: 'sceneSegments',
+    attributes: ['id', 'startTime', 'endTime'],
+    required: false,
+    separate: true,
+    order: [['startTime', 'ASC'], ['id', 'ASC']],
+    include: [{
+        model: GeneratedFrame,
+        as: 'generatedFrames',
+        attributes: ['id', 'imageUrl', 'frameOrder'],
+        required: false,
+    }],
+};
+
+function usesUploadedVideoOverride(song) {
+    if (!song) return false;
+    const videoPublicId = String(song.videoPublicId || '').toLowerCase();
+    const videoUrl = String(song.videoUrl || '').trim();
+    const audioUrl = String(song.audioUrl || '').trim();
+    if (videoPublicId.includes('uploaded-videos')) return true;
+    if (videoUrl.toLowerCase().includes('/uploaded-videos/')) return true;
+    if (videoUrl && audioUrl && videoUrl === audioUrl) return true;
+    return false;
+}
+
+function extractPublicSceneFrames(songValue) {
+    if (!songValue || usesUploadedVideoOverride(songValue)) return [];
+    if (!Array.isArray(songValue.sceneSegments)) return [];
+    const segments = [...songValue.sceneSegments].sort(
+        (a, b) => (Number(a.startTime) || 0) - (Number(b.startTime) || 0)
+    );
+    const frames = [];
+    for (const segment of segments) {
+        const validFrames = (Array.isArray(segment.generatedFrames) ? segment.generatedFrames : [])
+            .filter((frame) => typeof frame?.imageUrl === 'string' && frame.imageUrl.trim().length > 0)
+            .sort((a, b) => (Number(a.frameOrder) || 0) - (Number(b.frameOrder) || 0));
+        if (validFrames.length === 0) continue;
+        const segStart = Number(segment.startTime) || 0;
+        const rawEnd = Number(segment.endTime);
+        const validEnd = Number.isFinite(rawEnd) && rawEnd > segStart ? rawEnd : segStart;
+        if (validFrames.length === 1) {
+            frames.push({
+                id: validFrames[0].id,
+                sceneSegmentId: segment.id,
+                startTime: segStart,
+                endTime: validEnd,
+                imageUrl: validFrames[0].imageUrl.trim(),
+            });
+        } else {
+            const sliceDuration = validEnd > segStart ? (validEnd - segStart) / validFrames.length : 0;
+            validFrames.forEach((frame, index) => {
+                const startTime = segStart + sliceDuration * index;
+                const endTime = index === validFrames.length - 1
+                    ? validEnd
+                    : segStart + sliceDuration * (index + 1);
+                frames.push({
+                    id: frame.id,
+                    sceneSegmentId: segment.id,
+                    startTime,
+                    endTime,
+                    imageUrl: frame.imageUrl.trim(),
+                });
+            });
+        }
+    }
+    return frames;
+}
+
+function withSceneFrames(value) {
+    const sceneFrames = extractPublicSceneFrames(value);
+    const next = { ...value, sceneFrames };
+    delete next.sceneSegments;
+    return next;
+}
+
 async function getPublicSong(req, res, next) {
     try {
         let song = await Song.findOne({
@@ -283,10 +359,11 @@ async function getPublicSong(req, res, next) {
                     model: User, as: 'creator', attributes: ['id', 'name'], required: true,
                     include: [{ model: UserProfile, as: 'profile', attributes: ['avatarUrl', 'displayName'], required: false }],
                 },
+                SCENE_FRAMES_INCLUDE,
             ],
         });
         if (!song) return res.status(404).json({ message: 'Song not found.' });
-        return res.json({ song: withPublicCreator(song) });
+        return res.json({ song: withSceneFrames(withPublicCreator(song)) });
     } catch (error) { return next(error); }
 }
 
@@ -417,9 +494,12 @@ async function getCreatorDashboardSummary(req, res, next) {
 
 async function getCreatorSong(req, res, next) {
     try {
-        const song = await findOwnedSong(req);
+        const song = await Song.findOne({
+            where: { id: req.params.id, creatorId: req.authUserRecord.id },
+            include: [SCENE_FRAMES_INCLUDE],
+        });
         if (!song) return res.status(404).json({ message: 'Song not found.' });
-        return res.json({ song: withSectionLyrics(song.get({ plain: true })) });
+        return res.json({ song: withSceneFrames(withSectionLyrics(song.get({ plain: true }))) });
     } catch (error) { return next(error); }
 }
 

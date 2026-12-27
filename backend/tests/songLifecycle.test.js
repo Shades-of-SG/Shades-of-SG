@@ -13,7 +13,7 @@ process.env.DB_STORAGE = testDatabasePath;
 
 const request = require('supertest');
 const app = require('../server');
-const { sequelize, GenerationJob, Instrument, Song, TriviaQuestion, User, UserProfile } = require('../models');
+const { sequelize, GeneratedFrame, GenerationJob, Instrument, SceneSegment, Song, TriviaQuestion, User, UserProfile } = require('../models');
 const { completeGeneration, failGeneration, usePlaceholderVideo } = require('../controllers/generationController');
 const { createToken, hashPassword } = require('../services/authService');
 const aiStorageService = require('../services/aiStorageService');
@@ -57,6 +57,8 @@ beforeAll(async () => {
 });
 
 beforeEach(async () => {
+    await GeneratedFrame.destroy({ where: {} });
+    await SceneSegment.destroy({ where: {} });
     await GenerationJob.destroy({ where: {} });
     await Song.destroy({ where: {} });
 });
@@ -643,4 +645,109 @@ test('public song detail includes linked instruments and trivia without changing
     ]);
     expect(await Instrument.count({ where: { id: instrument.id } })).toBe(1);
     expect(await TriviaQuestion.count({ where: { id: triviaQuestion.id } })).toBe(1);
+});
+
+test('single-song public and creator endpoints return ordered sceneFrames and omit sceneSegments', async () => {
+    const song = await Song.create({
+        ...completeSong,
+        creatorId: creator.id,
+        publishedDate: new Date(),
+        status: 'PUBLISHED',
+        videoPublicId: 'shades-of-sg/compiled-videos/export_job_1',
+    });
+    const lateSegment = await SceneSegment.create({
+        endTime: 20,
+        songId: song.id,
+        startTime: 10,
+        visualPrompt: 'Private prompt late',
+    });
+    const earlySegment = await SceneSegment.create({
+        endTime: 10,
+        songId: song.id,
+        startTime: 0,
+        visualPrompt: 'Private prompt early',
+    });
+    const frameLate = await GeneratedFrame.create({
+        frameOrder: 0,
+        imageUrl: 'https://media.example/frame-late.jpg',
+        sceneSegmentId: lateSegment.id,
+    });
+    const frameEarlyB = await GeneratedFrame.create({
+        frameOrder: 1,
+        imageUrl: 'https://media.example/frame-early-b.jpg',
+        sceneSegmentId: earlySegment.id,
+    });
+    const frameEarlyA = await GeneratedFrame.create({
+        frameOrder: 0,
+        imageUrl: 'https://media.example/frame-early-a.jpg',
+        sceneSegmentId: earlySegment.id,
+    });
+
+    const expectedFrames = [
+        {
+            endTime: 5,
+            id: frameEarlyA.id,
+            imageUrl: 'https://media.example/frame-early-a.jpg',
+            sceneSegmentId: earlySegment.id,
+            startTime: 0,
+        },
+        {
+            endTime: 10,
+            id: frameEarlyB.id,
+            imageUrl: 'https://media.example/frame-early-b.jpg',
+            sceneSegmentId: earlySegment.id,
+            startTime: 5,
+        },
+        {
+            endTime: 20,
+            id: frameLate.id,
+            imageUrl: 'https://media.example/frame-late.jpg',
+            sceneSegmentId: lateSegment.id,
+            startTime: 10,
+        },
+    ];
+
+    const publicRes = await request(app).get(`/api/songs/${song.id}`);
+    expect(publicRes.status).toBe(200);
+    expect(publicRes.body.song.sceneFrames).toEqual(expectedFrames);
+    expect(publicRes.body.song.sceneSegments).toBeUndefined();
+
+    const creatorRes = await request(app).get(`/api/songs/creator/${song.id}`).set(auth(creatorToken));
+    expect(creatorRes.status).toBe(200);
+    expect(creatorRes.body.song.sceneFrames).toEqual(expectedFrames);
+    expect(creatorRes.body.song.sceneSegments).toBeUndefined();
+});
+
+test.each([
+    ['uploaded-videos publicId', { videoPublicId: 'shades-of-sg/uploaded-videos/override', videoUrl: 'https://media.example/custom.mp4' }],
+    ['videoUrl matching audioUrl', { videoPublicId: null, videoUrl: 'https://media.example/shared.mp4', audioUrl: 'https://media.example/shared.mp4' }],
+])('single-song endpoints return empty sceneFrames when %s overrides generated visuals', async (_label, overrides) => {
+    const song = await Song.create({
+        ...completeSong,
+        ...overrides,
+        creatorId: creator.id,
+        publishedDate: new Date(),
+        status: 'PUBLISHED',
+    });
+    const segment = await SceneSegment.create({
+        endTime: 10,
+        songId: song.id,
+        startTime: 0,
+        visualPrompt: 'Stale generated scene',
+    });
+    await GeneratedFrame.create({
+        frameOrder: 0,
+        imageUrl: 'https://media.example/stale-frame.jpg',
+        sceneSegmentId: segment.id,
+    });
+
+    const publicRes = await request(app).get(`/api/songs/${song.id}`);
+    expect(publicRes.status).toBe(200);
+    expect(publicRes.body.song.sceneFrames).toEqual([]);
+    expect(publicRes.body.song.sceneSegments).toBeUndefined();
+
+    const creatorRes = await request(app).get(`/api/songs/creator/${song.id}`).set(auth(creatorToken));
+    expect(creatorRes.status).toBe(200);
+    expect(creatorRes.body.song.sceneFrames).toEqual([]);
+    expect(creatorRes.body.song.sceneSegments).toBeUndefined();
 });

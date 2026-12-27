@@ -450,4 +450,49 @@ describe('RhythmGame controls and lifecycle', () => {
       totalNotes: 1,
     })
   })
+
+  it('renders full-res scene frame images instead of video when sceneFrames are provided and toggles cleanly', async () => {
+    let nextFrame
+    const sceneFrames = [
+      { id: 'f1', sceneSegmentId: 's1', startTime: 0, endTime: 3, imageUrl: 'https://img.example/bg-1.jpg' },
+      { id: 'f2', sceneSegmentId: 's2', startTime: 3, endTime: 10, imageUrl: 'https://img.example/bg-2.jpg' },
+    ]
+    mocks.fetchSongDetails.mockResolvedValueOnce({ ...song, sceneFrames, videoUrl: '/compiled.mp4' })
+    renderGame()
+
+    const videoBackground = await screen.findByRole('button', { name: 'Music video' })
+    const purpleBackground = screen.getByRole('button', { name: 'Purple' })
+    await waitFor(() => expect(videoBackground).toHaveAttribute('aria-pressed', 'true'))
+    expect(document.querySelector('video')).not.toBeInTheDocument()
+    expect(screen.getByTestId('rhythm-background-frames').querySelector('.rhythm-background-frame--active'))
+      .toHaveAttribute('src', 'https://img.example/bg-1.jpg')
+
+    const start = await screen.findByRole('button', { name: 'Start' })
+    const audio = document.querySelector('audio')
+    vi.useFakeTimers()
+    vi.stubGlobal('requestAnimationFrame', vi.fn((callback) => { nextFrame = callback; return 1 }))
+
+    await act(async () => {
+      fireEvent.click(start)
+      await Promise.resolve()
+      vi.advanceTimersByTime(2800)
+      await Promise.resolve()
+    })
+
+    Object.defineProperty(audio, 'currentTime', { configurable: true, value: 3.5, writable: true })
+    await act(async () => nextFrame?.())
+
+    expect(screen.getByTestId('rhythm-background-frames').querySelector('.rhythm-background-frame--active'))
+      .toHaveAttribute('src', 'https://img.example/bg-2.jpg')
+
+    fireEvent.click(purpleBackground)
+    expect(purpleBackground).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.queryByTestId('rhythm-background-frames')).not.toBeInTheDocument()
+    expect(document.querySelector('main.rhythm-page')).toHaveClass('video-fallback')
+
+    fireEvent.click(videoBackground)
+    expect(videoBackground).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByTestId('rhythm-background-frames').querySelector('.rhythm-background-frame--active'))
+      .toHaveAttribute('src', 'https://img.example/bg-2.jpg')
+  })
 })

@@ -5,6 +5,7 @@ import SongExperience from './SongExperience'
 
 const mocks = vi.hoisted(() => ({
   getPublishedSong: vi.fn(),
+  playerProps: null,
   trackAnalyticsEvent: vi.fn(),
 }))
 
@@ -14,16 +15,24 @@ vi.mock('../hooks/useLabInstruments', () => ({ default: () => [] }))
 vi.mock('../services/publicSongService', () => ({ getPublishedSong: mocks.getPublishedSong }))
 vi.mock('../services/analyticsService', () => ({ trackAnalyticsEvent: mocks.trackAnalyticsEvent }))
 vi.mock('../components/shared/CustomVideoPlayer', () => ({
-  default: ({ onPlay }) => <button onClick={onPlay} type="button">Play song media</button>,
+  default: (props) => {
+    mocks.playerProps = props
+    return <button onClick={props.onPlay} type="button">Play song media</button>
+  },
 }))
 
 const song = {
   artist: 'Community Artist',
+  audioUrl: 'https://media.example/audio.mp3',
   createdAt: '2026-08-01T00:00:00.000Z',
   id: 'song-1',
   instruments: [],
+  sceneFrames: [
+    { id: 'f1', sceneSegmentId: 's1', startTime: 0, endTime: 10, imageUrl: 'https://img.example/frame-1.jpg' },
+  ],
   title: 'Our Singapore Story',
   triviaQuestions: [],
+  videoAspectRatio: '1:1',
   videoUrl: '/song.mp4',
 }
 
@@ -63,6 +72,17 @@ describe('Song experience analytics', () => {
       { songId: song.id },
       'listener-token',
     )
+  })
+
+  it('passes audioSrc, sceneFrames, and aspectRatio to CustomVideoPlayer', async () => {
+    renderPage()
+
+    expect(await screen.findByRole('button', { name: 'Play song media' })).toBeInTheDocument()
+    expect(mocks.playerProps).toMatchObject({
+      aspectRatio: '1:1',
+      audioSrc: 'https://media.example/audio.mp3',
+      sceneFrames: song.sceneFrames,
+    })
   })
 
   it('does not count a view when the song request fails', async () => {
