@@ -231,9 +231,115 @@ function validateSemanticBlockRanges(parsed, wordCount) {
     return validated;
 }
 
-function buildBlockFromWordSlice(wordSlice, maxDurationSecs = null) {
-    const first = wordSlice[0];
-    const last = wordSlice[wordSlice.length - 1];
+const BUILTIN_PROPER_NOUNS = new Map([
+    ['singapore', 'Singapore'],
+    ['singaporean', 'Singaporean'],
+    ['singaporeans', 'Singaporeans'],
+    ['merlion', 'Merlion'],
+    ['sentosa', 'Sentosa'],
+    ['changi', 'Changi'],
+    ['singlish', 'Singlish'],
+]);
+
+const BUILTIN_UPPERCASE_ACRONYMS = new Set([
+    'SG',
+    'HDB',
+    'MRT',
+    'LRT',
+    'DJ',
+    'VIP',
+    'TV',
+    'USA',
+    'NYC',
+    'UK',
+    'LA',
+]);
+
+function capitalizeFirstLetter(text) {
+    return String(text || '').replace(/\p{L}/u, (ch) => ch.toUpperCase());
+}
+
+function restoreFirstPersonI(word) {
+    return String(word || '').replace(
+        /^([^\p{L}]*)(i(?:['’](?:m|ll|ve|d(?:['’]ve)?|mma))?)([^\p{L}]*)$/iu,
+        (_, prefix, core, suffix) => `${prefix}I${core.slice(1)}${suffix}`,
+    );
+}
+
+function normalizeLyricWordCasing(rawWord, { isBlockStart = false, isProperNoun = false } = {}) {
+    const word = String(rawWord ?? '').trim();
+    if (!word) return '';
+
+    if (isProperNoun) {
+        return /\p{Lu}/u.test(word) ? word : capitalizeFirstLetter(word);
+    }
+
+    const strippedMatch = word.match(/^([^\p{L}]*)([\p{L}]+)((?:['’]s)?)([^\p{L}]*)$/u);
+    let result;
+    if (strippedMatch && BUILTIN_PROPER_NOUNS.has(strippedMatch[2].toLowerCase())) {
+        result = `${strippedMatch[1]}${BUILTIN_PROPER_NOUNS.get(strippedMatch[2].toLowerCase())}${strippedMatch[3].toLowerCase()}${strippedMatch[4]}`;
+    } else if (strippedMatch && BUILTIN_UPPERCASE_ACRONYMS.has(strippedMatch[2])) {
+        result = `${strippedMatch[1]}${strippedMatch[2]}${strippedMatch[3].toLowerCase()}${strippedMatch[4]}`;
+    } else {
+        result = restoreFirstPersonI(word.toLowerCase());
+    }
+
+    if (isBlockStart && !isProperNoun) {
+        const firstLetter = result.match(/\p{L}/u)?.[0];
+        if (firstLetter && !/\p{Lu}/u.test(firstLetter)) {
+            result = capitalizeFirstLetter(result);
+        }
+    }
+
+    return result;
+}
+
+function normalizeLyricBlockWords(wordSlice, { properNounIndices = null } = {}) {
+    if (!Array.isArray(wordSlice) || wordSlice.length === 0) return [];
+    const properSet = properNounIndices instanceof Set
+        ? properNounIndices
+        : new Set(Array.isArray(properNounIndices) ? properNounIndices : []);
+
+    return wordSlice.map((entry, idx) => {
+        const isString = typeof entry === 'string';
+        const rawWord = isString ? entry : entry?.word ?? entry?.text ?? '';
+        const normalized = normalizeLyricWordCasing(rawWord, {
+            isBlockStart: idx === 0,
+            isProperNoun: properSet.has(idx),
+        });
+        if (isString) return normalized;
+        return { ...entry, word: normalized };
+    });
+}
+
+function normalizeLyricLineText(text, { properNounIndices = null } = {}) {
+    const trimmed = String(text || '').trim();
+    if (!trimmed || isPlaceholderLyric(trimmed)) return trimmed;
+    const tokens = trimmed.split(/\s+/).filter(Boolean);
+    return normalizeLyricBlockWords(tokens, { properNounIndices })
+        .join(' ')
+        .replace(/\s+([.,!?;:])/g, '$1')
+        .trim();
+}
+
+function extractProperNounWordIndices(parsed, wordCount) {
+    const raw = parsed?.properNounWords;
+    const indices = new Set();
+    if (!Array.isArray(raw) || raw.length === 0) return indices;
+
+    for (const item of raw) {
+        if (Number.isInteger(item) && item >= 0 && item < wordCount) {
+            indices.add(item);
+        }
+    }
+
+    return indices;
+}
+
+function buildBlockFromWordSlice(wordSlice, maxDurationSecs = null, { properNounIndices = null } = {}) {
+    const casedSlice = normalizeLyricBlockWords(wordSlice, { properNounIndices });
+    const first = casedSlice[0];
+    const last = casedSlice[casedSlice.length - 1];
     const hasMaxDuration = Number.isFinite(maxDurationSecs) && maxDurationSecs > 0;
     const maxEndCap = hasMaxDuration ? Number(maxDurationSecs.toFixed(2)) : null;
     const start = Number(first.start.toFixed(2));
@@ -242,14 +348,14 @@ function buildBlockFromWordSlice(wordSlice, maxDurationSecs = null) {
         end = Math.min(end, maxEndCap);
     }
     end = Math.max(start, end);
-    const words = wordSlice.map((w) => {
+    const words = casedSlice.map((w) => {
         const wStartRaw = Number(w.start.toFixed(2));
         const wStart = maxEndCap !== null ? Math.min(wStartRaw, maxEndCap) : wStartRaw;
         const wEndRaw = Number(Math.max(w.start, w.end).toFixed(2));
         const wEnd = Math.max(wStart, maxEndCap !== null ? Math.min(wEndRaw, maxEndCap) : wEndRaw);
         return { word: w.word, start: wStart, end: wEnd };
     });
-    const text = wordSlice.map((w) => w.word).join(' ').replace(/\s+([.,!?;:])/g, '$1').trim();
+    const text = casedSlice.map((w) => w.word).join(' ').replace(/\s+([.,!?;:])/g, '$1').trim();
     return { start, end, text, words };
 }
 
@@ -286,7 +392,8 @@ RULES:
 2. Aim for 3 to 7 words per caption block (short, punchy single-clause lines like "you're feeling kind of down" followed by "from all of this emotions" rather than merging two clauses into 10+ words; hard maximum: 10 words unless a single indivisible phrase requires up to 12).
 3. NEVER strand a dangling subject, verb, article, preposition, or modifier at the end of a block when the rest of its phrase immediately follows (for example, do NOT end a line with "I stop", "your", "what a", "the", "a", "in", "to", "keeping", or "of"). Keep "I stop living in your thoughts" together or break cleanly after a complete clause like "what a sick emotion".
 4. Preserve every word in order with exact contiguous full coverage from 0 to N-1: blocks[0].startWord === 0, blocks[k].startWord === blocks[k-1].endWord + 1, and blocks[last].endWord === N-1.
-5. Return ONLY JSON in the shape: {"blocks":[{"startWord":0,"endWord":4},{"startWord":5,"endWord":10}]}.`;
+5. Also return "properNounWords": an array of integer word indices (0 to N-1) ONLY for genuine proper nouns (people, places, nationalities, brands, deities, days/months, e.g., Singapore, Merlion, Changi, Tuesday) or genuine acronyms/initialisms (e.g., SG, HDB, MRT, DJ, VIP, NYC). Do NOT include ordinary common words just because Whisper capitalized them (like "My", "Start", "The", "Eternity", "Break", "And"), and do NOT include "I" or its contractions (those are handled automatically). Return [] if there are none.
+6. Return ONLY JSON in the shape: {"blocks":[{"startWord":0,"endWord":4},{"startWord":5,"endWord":10}],"properNounWords":[]}.`;
 
     const allBlocks = [];
     for (const windowWords of windows) {
@@ -294,20 +401,30 @@ RULES:
 Numbered transcript words with timestamps and audible pauses:
 ${formatWordsForAi(windowWords)}`;
 
-        const ranges = await requestOpenAiJson({
+        const plan = await requestOpenAiJson({
             ...(client ? { client } : {}),
             purpose: 'semantic lyric caption splitting',
             temperature: 0.1,
             maxTokens: 4096,
             system,
             user,
-            validate: (parsed) => validateSemanticBlockRanges(parsed, windowWords.length),
+            validate: (parsed) => ({
+                blocks: validateSemanticBlockRanges(parsed, windowWords.length),
+                properNounWords: extractProperNounWordIndices(parsed, windowWords.length),
+            }),
         });
 
-        for (const range of ranges) {
+        for (const range of plan.blocks) {
+            const localProperNouns = new Set();
+            for (let i = range.startWord; i <= range.endWord; i += 1) {
+                if (plan.properNounWords.has(i)) {
+                    localProperNouns.add(i - range.startWord);
+                }
+            }
             const block = buildBlockFromWordSlice(
                 windowWords.slice(range.startWord, range.endWord + 1),
                 maxDurationSecs,
+                { properNounIndices: localProperNouns },
             );
             if (block.text) allBlocks.push(block);
         }
@@ -405,7 +522,7 @@ function splitLongFallbackSegment(seg, maxDurationSecs = null) {
         return [{
             start: Number(start.toFixed(2)),
             end: Number(end.toFixed(2)),
-            text: words.join(' '),
+            text: normalizeLyricLineText(words.join(' ')),
         }];
     }
 
@@ -438,7 +555,7 @@ function splitLongFallbackSegment(seg, maxDurationSecs = null) {
         }
     }
 
-    const texts = chunks.map((chunk) => chunk.join(' '));
+    const texts = chunks.map((chunk) => normalizeLyricLineText(chunk.join(' ')));
     const weights = texts.map((chunkText) => Math.max(1, chunkText.length));
     const totalWeight = weights.reduce((sum, w) => sum + w, 0);
     const totalDuration = end - start;
@@ -898,6 +1015,7 @@ module.exports = {
     chunkWordsForAi,
     DEFAULT_TRANSCRIPTION_MODEL,
     expandSegmentsToTimedWords,
+    extractProperNounWordIndices,
     filterWhisperHallucinations,
     splitLongFallbackSegment,
     formatLyricsDraft,
@@ -905,6 +1023,9 @@ module.exports = {
     getTranscriptionConfigStatus,
     MAX_TRANSCRIPTION_BYTES,
     isPromptEcho,
+    normalizeLyricBlockWords,
+    normalizeLyricLineText,
+    normalizeLyricWordCasing,
     normalizeMimeType,
     normalizeTimedWords,
     refineWordsIntoSemanticBlocks,

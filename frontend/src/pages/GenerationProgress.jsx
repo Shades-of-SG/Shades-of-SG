@@ -658,7 +658,7 @@ function SceneBlockEditor({ scenes: initialScenes, segments: initialSegments, so
   }
 
   return (
-    <div className="gp-editor-stack" onClick={e => e.stopPropagation()}>
+    <div className="gp-editor-stack">
       {/* Header Bar */}
       <div className="gp-editor-bar">
         <div className="gp-editor-bar__meta">
@@ -1164,6 +1164,115 @@ function AddSceneButton({ onClick }) {
 }
 
 
+const PHASE_CONTENT_BOX_SELECTOR = [
+  '.gp-phase-outcome',
+  '.gp-scene-card',
+  '.gp-frame-card',
+  '.gp-editor-bar',
+  '.gp-gap-banner',
+  '.gp-review-sticky-bar',
+  'button',
+  'a',
+  'input',
+  'textarea',
+  'select',
+  'label',
+  '[contenteditable="true"]',
+].join(', ')
+
+function PhaseAccordionCard({
+  children,
+  className = '',
+  icon,
+  isExpanded,
+  keepMountedWhenCollapsed = false,
+  onCollapse,
+  onToggle,
+  statusTag,
+  title,
+}) {
+  const cardRef = useRef(null)
+  const pointerDownInContentRef = useRef(false)
+
+  const isNonBackdropTarget = (target) => {
+    const el = target instanceof Element ? target : target?.parentElement
+    if (!el) return false
+    return Boolean(el.closest(PHASE_CONTENT_BOX_SELECTOR))
+  }
+
+  const handlePointerStart = (event) => {
+    pointerDownInContentRef.current = isNonBackdropTarget(event.target)
+  }
+
+  const handleCollapseFromBackdrop = () => {
+    const cardEl = cardRef.current
+    const headerTopBeforeCollapse = cardEl ? cardEl.getBoundingClientRect().top : 0
+    onCollapse()
+    if (cardEl && headerTopBeforeCollapse < 0 && typeof cardEl.scrollIntoView === 'function') {
+      window.requestAnimationFrame(() => {
+        cardEl.scrollIntoView({ block: 'nearest' })
+      })
+    }
+  }
+
+  const handleCardClick = (event) => {
+    const startedInContent = pointerDownInContentRef.current
+    pointerDownInContentRef.current = false
+
+    if (event.defaultPrevented || startedInContent) return
+
+    const el = event.target instanceof Element ? event.target : event.target?.parentElement
+    if (!el || el.closest('.gp-phase-header')) return
+
+    const selectedText = window.getSelection?.()?.toString().trim()
+    if (selectedText) return
+
+    if (isExpanded) {
+      if (isNonBackdropTarget(el)) return
+      handleCollapseFromBackdrop()
+    } else {
+      onToggle()
+    }
+  }
+
+  const shouldRenderBody = isExpanded || keepMountedWhenCollapsed
+
+  return (
+    <section
+      className={`studio-card studio-form-card gp-phase-card ${isExpanded ? 'is-expanded' : ''} ${className}`.trim()}
+      onClick={handleCardClick}
+      onMouseDown={handlePointerStart}
+      onPointerDown={handlePointerStart}
+      ref={cardRef}
+    >
+      <header className="studio-card__header studio-card__header--spread gp-phase-card__header">
+        <button
+          aria-expanded={isExpanded}
+          className="gp-phase-header"
+          onClick={onToggle}
+          type="button"
+        >
+          <span className="gp-phase-header__title">
+            {icon}
+            <span>{title}</span>
+            {statusTag}
+          </span>
+          <span className="gp-phase-header__toggle">
+            <span>{isExpanded ? 'Collapse' : 'Expand'}</span>
+            {isExpanded ? <ChevronDown aria-hidden="true" size={20} /> : <ChevronRight aria-hidden="true" size={20} />}
+          </span>
+        </button>
+      </header>
+
+      {shouldRenderBody && (
+        <div className="gp-phase-body" hidden={!isExpanded}>
+          {children}
+        </div>
+      )}
+    </section>
+  )
+}
+
 // ─────────────────────────────────────────
 // Main Page Component
 // ─────────────────────────────────────────
@@ -1581,325 +1690,247 @@ export default function GenerationProgress() {
       {/* ─── Phases Group Container ─── */}
       <div className="gp-phases-stack">
         {/* Phase 1 Accordion */}
-        <section className="studio-card studio-form-card gp-phase-card">
-          <header className="studio-card__header studio-card__header--spread gp-phase-card__header">
-            <button
-              aria-expanded={isPhase1Expanded}
-              className="gp-phase-header"
-              onClick={() => setIsPhase1Expanded(!isPhase1Expanded)}
-              type="button"
-            >
-              <span className="gp-phase-header__title">
-                <Headphones aria-hidden="true" className="gp-icon-violet" size={20} />
-                <span>Phase 1: Audio &amp; Lyric Extraction</span>
-                {getPhaseStatus(1)}
-              </span>
-              <span className="gp-phase-header__toggle">
-                <span>{isPhase1Expanded ? 'Collapse' : 'Expand'}</span>
-                {isPhase1Expanded ? <ChevronDown aria-hidden="true" size={20} /> : <ChevronRight aria-hidden="true" size={20} />}
-              </span>
-            </button>
-          </header>
-
-          {isPhase1Expanded && (
-            <div className="gp-phase-body">
-              {phase1Complete ? (
-                <div className="gp-phase-outcome">
-                  <CheckCircle aria-hidden="true" className="gp-outcome-icon is-success" size={32} />
-                  <div>
-                    <h3 className="gp-outcome-title">Audio &amp; Lyric Extraction Complete</h3>
-                    <p className="gp-outcome-copy is-success">
-                      {hasTranscription
-                        ? 'Audio stream uploaded and timed lyric transcription segments successfully created.'
-                        : 'Audio uploaded and analyzed (instrumental track — no vocal captions).'}
-                    </p>
-                  </div>
-                </div>
-              ) : status === 'FAILED' ? (
-                <div className="gp-phase-outcome">
-                  <AlertCircle aria-hidden="true" className="gp-outcome-icon is-error" size={32} />
-                  <div>
-                    <h3 className="gp-outcome-title">Audio &amp; Lyric Extraction Failed</h3>
-                    <p className="gp-outcome-copy is-error">{jobData?.errorMessage || 'Audio extraction or lyric transcription failed before scene planning could start.'}</p>
-                  </div>
-                </div>
-              ) : (
-                <div className="gp-phase-waiting">
-                  <Loader2 aria-hidden="true" className="gp-spin gp-spinner" size={32} />
-                  <p>Extracting audio and transcribing lyrics...</p>
-                </div>
-              )}
+        <PhaseAccordionCard
+          icon={<Headphones aria-hidden="true" className="gp-icon-violet" size={20} />}
+          isExpanded={isPhase1Expanded}
+          onCollapse={() => setIsPhase1Expanded(false)}
+          onToggle={() => setIsPhase1Expanded((prev) => !prev)}
+          statusTag={getPhaseStatus(1)}
+          title="Phase 1: Audio & Lyric Extraction"
+        >
+          {phase1Complete ? (
+            <div className="gp-phase-outcome">
+              <CheckCircle aria-hidden="true" className="gp-outcome-icon is-success" size={32} />
+              <div>
+                <h3 className="gp-outcome-title">Audio &amp; Lyric Extraction Complete</h3>
+                <p className="gp-outcome-copy is-success">
+                  {hasTranscription
+                    ? 'Audio stream uploaded and timed lyric transcription segments successfully created.'
+                    : 'Audio uploaded and analyzed (instrumental track — no vocal captions).'}
+                </p>
+              </div>
+            </div>
+          ) : status === 'FAILED' ? (
+            <div className="gp-phase-outcome">
+              <AlertCircle aria-hidden="true" className="gp-outcome-icon is-error" size={32} />
+              <div>
+                <h3 className="gp-outcome-title">Audio &amp; Lyric Extraction Failed</h3>
+                <p className="gp-outcome-copy is-error">{jobData?.errorMessage || 'Audio extraction or lyric transcription failed before scene planning could start.'}</p>
+              </div>
+            </div>
+          ) : (
+            <div className="gp-phase-waiting">
+              <Loader2 aria-hidden="true" className="gp-spin gp-spinner" size={32} />
+              <p>Extracting audio and transcribing lyrics...</p>
             </div>
           )}
-        </section>
+        </PhaseAccordionCard>
 
         {/* Phase 2 Accordion */}
-        <section className={`studio-card studio-form-card gp-phase-card ${isAwaitingReview ? 'is-awaiting-review' : ''}`}>
-          <header className="studio-card__header studio-card__header--spread gp-phase-card__header">
-            <button
-              aria-expanded={isPhase2Expanded}
-              className="gp-phase-header"
-              onClick={() => setIsPhase2Expanded(!isPhase2Expanded)}
-              type="button"
-            >
-              <span className="gp-phase-header__title">
-                <FileText aria-hidden="true" className="gp-icon-violet" size={20} />
-                <span>Phase 2: AI Scene Planning</span>
-                {getPhaseStatus(2)}
-              </span>
-              <span className="gp-phase-header__toggle">
-                <span>{isPhase2Expanded ? 'Collapse' : 'Expand'}</span>
-                {isPhase2Expanded ? <ChevronDown aria-hidden="true" size={20} /> : <ChevronRight aria-hidden="true" size={20} />}
-              </span>
-            </button>
-          </header>
+        <PhaseAccordionCard
+          className={isAwaitingReview ? 'is-awaiting-review' : ''}
+          icon={<FileText aria-hidden="true" className="gp-icon-violet" size={20} />}
+          isExpanded={isPhase2Expanded}
+          keepMountedWhenCollapsed={isAwaitingReview && sceneSegments.length > 0}
+          onCollapse={() => setIsPhase2Expanded(false)}
+          onToggle={() => setIsPhase2Expanded((prev) => !prev)}
+          statusTag={getPhaseStatus(2)}
+          title="Phase 2: AI Scene Planning"
+        >
+          {/* ─── Scene Block Editor (AWAITING_REVIEW mode) ─── */}
+          {isAwaitingReview && sceneSegments.length > 0 ? (
+            <SceneBlockEditor
+              jobId={jobData?.id}
+              key={jobData?.id}
+              onConfirmed={handleScenesConfirmed}
+              onConfirming={() => { /* spinner state is managed internally */ }}
+              scenes={sceneSegments}
+              segments={jobData?.song?.transcriptionSegments}
+              songDurationSecs={song?.durationSecs}
+              songId={jobData?.songId || jobData?.song?.id}
+              token={token}
+            />
+          ) : sceneSegments && sceneSegments.length > 0 ? (
+            <div className="gp-readonly-scenes">
+              {sceneSegments.map((segment, idx) => (
+                <div className="gp-scene-card" key={segment.id}>
+                  <div className="gp-scene-card__header">
+                    <strong className="gp-scene-card__label">Scene {idx + 1}</strong>
+                    <span className="gp-time-pill">
+                      {Number(segment?.startTime || 0).toFixed(2)}s - {Number(segment?.endTime || 0).toFixed(2)}s
+                    </span>
+                  </div>
 
-          {isPhase2Expanded && (
-            <div className="gp-phase-body">
-              {/* ─── Scene Block Editor (AWAITING_REVIEW mode) ─── */}
-              {isAwaitingReview && sceneSegments.length > 0 ? (
-                <SceneBlockEditor
-                  jobId={jobData?.id}
-                  onConfirmed={handleScenesConfirmed}
-                  onConfirming={() => { /* spinner state is managed internally */ }}
-                  scenes={sceneSegments}
-                  segments={jobData?.song?.transcriptionSegments}
-                  songDurationSecs={song?.durationSecs}
-                  songId={jobData?.songId || jobData?.song?.id}
-                  token={token}
-                />
-              ) : sceneSegments && sceneSegments.length > 0 ? (
-                <div className="gp-readonly-scenes">
-                  {sceneSegments.map((segment, idx) => (
-                    <div className="gp-scene-card" key={segment.id}>
-                      <div className="gp-scene-card__header">
-                        <strong className="gp-scene-card__label">Scene {idx + 1}</strong>
-                        <span className="gp-time-pill">
-                          {Number(segment?.startTime || 0).toFixed(2)}s - {Number(segment?.endTime || 0).toFixed(2)}s
-                        </span>
-                      </div>
+                  {segment.lyrics && (
+                    <p className="gp-scene-lyrics">&ldquo;{segment.lyrics}&rdquo;</p>
+                  )}
 
-                      {segment.lyrics && (
-                        <p className="gp-scene-lyrics">&ldquo;{segment.lyrics}&rdquo;</p>
-                      )}
-
-                      <div className="gp-prompt-box">
-                        <span className="gp-prompt-box__label gp-prompt-box__label--spaced">Visual Prompt</span>
-                        <p className="gp-prompt-readonly">{segment.visualPrompt}</p>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              ) : status === 'FAILED' ? (
-                <div className="gp-phase-outcome">
-                  <AlertCircle aria-hidden="true" className={phase1Complete ? 'gp-outcome-icon is-error' : 'gp-outcome-icon is-warning'} size={32} />
-                  <div>
-                    <h3 className="gp-outcome-title">{phase1Complete ? 'Scene Planning Failed' : 'Scene Planning Skipped'}</h3>
-                    <p className={phase1Complete ? 'gp-outcome-copy is-error' : 'gp-outcome-copy is-warning'}>
-                      {phase1Complete
-                        ? (jobData?.errorMessage || 'AI scene planning failed. Retry generation to try again.')
-                        : 'Pipeline failed during Phase 1 before scene planning could begin.'}
-                    </p>
+                  <div className="gp-prompt-box">
+                    <span className="gp-prompt-box__label gp-prompt-box__label--spaced">Visual Prompt</span>
+                    <p className="gp-prompt-readonly">{segment.visualPrompt}</p>
                   </div>
                 </div>
-              ) : (
-                <div className="gp-phase-waiting">
-                  <Loader2 aria-hidden="true" className="gp-spin gp-spinner" size={32} />
-                  <p>Waiting for AI Scene Generation...</p>
-                </div>
-              )}
+              ))}
+            </div>
+          ) : status === 'FAILED' ? (
+            <div className="gp-phase-outcome">
+              <AlertCircle aria-hidden="true" className={phase1Complete ? 'gp-outcome-icon is-error' : 'gp-outcome-icon is-warning'} size={32} />
+              <div>
+                <h3 className="gp-outcome-title">{phase1Complete ? 'Scene Planning Failed' : 'Scene Planning Skipped'}</h3>
+                <p className={phase1Complete ? 'gp-outcome-copy is-error' : 'gp-outcome-copy is-warning'}>
+                  {phase1Complete
+                    ? (jobData?.errorMessage || 'AI scene planning failed. Retry generation to try again.')
+                    : 'Pipeline failed during Phase 1 before scene planning could begin.'}
+                </p>
+              </div>
+            </div>
+          ) : (
+            <div className="gp-phase-waiting">
+              <Loader2 aria-hidden="true" className="gp-spin gp-spinner" size={32} />
+              <p>Waiting for AI Scene Generation...</p>
             </div>
           )}
-        </section>
+        </PhaseAccordionCard>
 
         {/* Phase 3 Accordion */}
-        <section className="studio-card studio-form-card gp-phase-card">
-          <header className="studio-card__header studio-card__header--spread gp-phase-card__header">
-            <button
-              aria-expanded={isPhase3Expanded}
-              className="gp-phase-header"
-              onClick={() => setIsPhase3Expanded(!isPhase3Expanded)}
-              type="button"
-            >
-              <span className="gp-phase-header__title">
-                <ImageIcon aria-hidden="true" className="gp-icon-violet" size={20} />
-                <span>Phase 3: Image Generation</span>
-                {getPhaseStatus(3)}
-              </span>
-              <span className="gp-phase-header__toggle">
-                <span>{isPhase3Expanded ? 'Collapse' : 'Expand'}</span>
-                {isPhase3Expanded ? <ChevronDown aria-hidden="true" size={20} /> : <ChevronRight aria-hidden="true" size={20} />}
-              </span>
-            </button>
-          </header>
+        <PhaseAccordionCard
+          icon={<ImageIcon aria-hidden="true" className="gp-icon-violet" size={20} />}
+          isExpanded={isPhase3Expanded}
+          onCollapse={() => setIsPhase3Expanded(false)}
+          onToggle={() => setIsPhase3Expanded((prev) => !prev)}
+          statusTag={getPhaseStatus(3)}
+          title="Phase 3: Image Generation"
+        >
+          {sceneSegments && sceneSegments.length > 0 ? (
+            <div className="gp-frames-grid">
+              {sceneSegments.map((segment, idx) => {
+                const frames = segment.generatedFrames || []
+                return (
+                  <div className="gp-frame-card" key={`p3-${segment.id}`}>
+                    <div className="gp-frame-card__head">
+                      <span className="gp-scene-card__label">SCENE {idx + 1}</span>
+                    </div>
 
-          {isPhase3Expanded && (
-            <div className="gp-phase-body">
-              {sceneSegments && sceneSegments.length > 0 ? (
-                <div className="gp-frames-grid">
-                  {sceneSegments.map((segment, idx) => {
-                    const frames = segment.generatedFrames || []
-                    return (
-                      <div className="gp-frame-card" key={`p3-${segment.id}`}>
-                        <div className="gp-frame-card__head">
-                          <span className="gp-scene-card__label">SCENE {idx + 1}</span>
-                          <span className="gp-frame-count-pill">{frames.length} Frame(s)</span>
-                        </div>
-
-                        {frames.length > 0 ? (
-                          <div className="gp-frame-card__thumbs">
-                            {frames.map(frame => (
-                              <div className="gp-frame-thumb" key={frame.id}>
-                                <img alt={`Scene ${idx + 1} Frame`} src={frame.imageUrl} />
-                              </div>
-                            ))}
+                    {frames.length > 0 ? (
+                      <div className="gp-frame-card__thumbs">
+                        {frames.map(frame => (
+                          <div className="gp-frame-thumb" key={frame.id}>
+                            <img alt={`Scene ${idx + 1} Frame`} src={frame.imageUrl} />
                           </div>
+                        ))}
+                      </div>
+                    ) : (
+                      <div className="gp-frame-placeholder">
+                        {status === 'COMPLETED' || status === 'FAILED' ? (
+                          <span>No frames</span>
                         ) : (
-                          <div className="gp-frame-placeholder">
-                            {status === 'COMPLETED' || status === 'FAILED' ? (
-                              <span>No frames</span>
-                            ) : (
-                              <>
-                                <Loader2 aria-hidden="true" className="gp-spin gp-icon-violet" size={18} />
-                                <span>Generating...</span>
-                              </>
-                            )}
-                          </div>
+                          <>
+                            <Loader2 aria-hidden="true" className="gp-spin gp-icon-violet" size={18} />
+                            <span>Generating...</span>
+                          </>
                         )}
                       </div>
-                    )
-                  })}
-                </div>
-              ) : status === 'FAILED' ? (
-                <div className="gp-phase-outcome">
-                  <AlertCircle aria-hidden="true" className="gp-outcome-icon is-warning" size={32} />
-                  <div>
-                    <h3 className="gp-outcome-title">Image Generation Skipped</h3>
-                    <p className="gp-outcome-copy is-warning">Pipeline failed before scenes were created for image generation.</p>
-                  </div>
-                </div>
-              ) : (
-                <div className="gp-phase-waiting">
-                  <Loader2 aria-hidden="true" className="gp-spin gp-spinner" size={32} />
-                  <p>Waiting for scenes before generating frames...</p>
-                </div>
-              )}
-            </div>
-          )}
-        </section>
-
-        {/* Phase 4 Accordion */}
-        <section className="studio-card studio-form-card gp-phase-card">
-          <header className="studio-card__header studio-card__header--spread gp-phase-card__header">
-            <button
-              aria-expanded={isPhase4Expanded}
-              className="gp-phase-header"
-              onClick={() => setIsPhase4Expanded(!isPhase4Expanded)}
-              type="button"
-            >
-              <span className="gp-phase-header__title">
-                <Film aria-hidden="true" className="gp-icon-violet" size={20} />
-                <span>Phase 4: Video Assembly</span>
-                {getPhaseStatus(4)}
-              </span>
-              <span className="gp-phase-header__toggle">
-                <span>{isPhase4Expanded ? 'Collapse' : 'Expand'}</span>
-                {isPhase4Expanded ? <ChevronDown aria-hidden="true" size={20} /> : <ChevronRight aria-hidden="true" size={20} />}
-              </span>
-            </button>
-          </header>
-
-          {isPhase4Expanded && (
-            <div className="gp-phase-body">
-              {status === 'COMPLETED' ? (
-                <div className="gp-phase-outcome">
-                  <CheckCircle aria-hidden="true" className="gp-outcome-icon is-success" size={32} />
-                  <div>
-                    <h3 className="gp-outcome-title">FFmpeg Assembly Complete</h3>
-                    <p className="gp-outcome-copy is-success">Video has been successfully stitched and is ready.</p>
-                  </div>
-                </div>
-              ) : status === 'FAILED' ? (
-                framesDone ? (
-                  <div className="gp-phase-outcome">
-                    <AlertCircle aria-hidden="true" className="gp-outcome-icon is-error" size={32} />
-                    <div>
-                      <h3 className="gp-outcome-title">Assembly Failed</h3>
-                      <p className="gp-outcome-copy is-error">There was an error stitching the video.</p>
-                    </div>
-                  </div>
-                ) : (
-                  <div className="gp-phase-outcome">
-                    <AlertCircle aria-hidden="true" className="gp-outcome-icon is-warning" size={32} />
-                    <div>
-                      <h3 className="gp-outcome-title">Assembly Skipped</h3>
-                      <p className="gp-outcome-copy is-warning">Pipeline failed before video assembly could begin.</p>
-                    </div>
+                    )}
                   </div>
                 )
-              ) : (sceneSegments.length > 0 && sceneSegments.every(seg => (seg.generatedFrames && seg.generatedFrames.length > 0) || Boolean(seg.imageUrl))) ? (
-                <div className="gp-phase-waiting">
-                  <Loader2 aria-hidden="true" className="gp-spin gp-spinner" size={32} />
-                  <p>Stitching MP4 with FFmpeg...</p>
-                </div>
-              ) : (
-                <div className="gp-phase-waiting">
-                  <Loader2 aria-hidden="true" className="gp-spin gp-spinner-muted" size={32} />
-                  <p>Waiting for image generation to complete...</p>
-                </div>
-              )}
+              })}
+            </div>
+          ) : status === 'FAILED' ? (
+            <div className="gp-phase-outcome">
+              <AlertCircle aria-hidden="true" className="gp-outcome-icon is-warning" size={32} />
+              <div>
+                <h3 className="gp-outcome-title">Image Generation Skipped</h3>
+                <p className="gp-outcome-copy is-warning">Pipeline failed before scenes were created for image generation.</p>
+              </div>
+            </div>
+          ) : (
+            <div className="gp-phase-waiting">
+              <Loader2 aria-hidden="true" className="gp-spin gp-spinner" size={32} />
+              <p>Waiting for scenes before generating frames...</p>
             </div>
           )}
-        </section>
+        </PhaseAccordionCard>
+
+        {/* Phase 4 Accordion */}
+        <PhaseAccordionCard
+          icon={<Film aria-hidden="true" className="gp-icon-violet" size={20} />}
+          isExpanded={isPhase4Expanded}
+          onCollapse={() => setIsPhase4Expanded(false)}
+          onToggle={() => setIsPhase4Expanded((prev) => !prev)}
+          statusTag={getPhaseStatus(4)}
+          title="Phase 4: Video Assembly"
+        >
+          {status === 'COMPLETED' ? (
+            <div className="gp-phase-outcome">
+              <CheckCircle aria-hidden="true" className="gp-outcome-icon is-success" size={32} />
+              <div>
+                <h3 className="gp-outcome-title">FFmpeg Assembly Complete</h3>
+                <p className="gp-outcome-copy is-success">Video has been successfully stitched and is ready.</p>
+              </div>
+            </div>
+          ) : status === 'FAILED' ? (
+            framesDone ? (
+              <div className="gp-phase-outcome">
+                <AlertCircle aria-hidden="true" className="gp-outcome-icon is-error" size={32} />
+                <div>
+                  <h3 className="gp-outcome-title">Assembly Failed</h3>
+                  <p className="gp-outcome-copy is-error">There was an error stitching the video.</p>
+                </div>
+              </div>
+            ) : (
+              <div className="gp-phase-outcome">
+                <AlertCircle aria-hidden="true" className="gp-outcome-icon is-warning" size={32} />
+                <div>
+                  <h3 className="gp-outcome-title">Assembly Skipped</h3>
+                  <p className="gp-outcome-copy is-warning">Pipeline failed before video assembly could begin.</p>
+                </div>
+              </div>
+            )
+          ) : (sceneSegments.length > 0 && sceneSegments.every(seg => (seg.generatedFrames && seg.generatedFrames.length > 0) || Boolean(seg.imageUrl))) ? (
+            <div className="gp-phase-waiting">
+              <Loader2 aria-hidden="true" className="gp-spin gp-spinner" size={32} />
+              <p>Stitching MP4 with FFmpeg...</p>
+            </div>
+          ) : (
+            <div className="gp-phase-waiting">
+              <Loader2 aria-hidden="true" className="gp-spin gp-spinner-muted" size={32} />
+              <p>Waiting for image generation to complete...</p>
+            </div>
+          )}
+        </PhaseAccordionCard>
 
         {/* Phase 5 Accordion */}
-        <section className="studio-card studio-form-card gp-phase-card">
-          <header className="studio-card__header studio-card__header--spread gp-phase-card__header">
-            <button
-              aria-expanded={isPhase5Expanded}
-              className="gp-phase-header"
-              onClick={() => setIsPhase5Expanded(!isPhase5Expanded)}
-              type="button"
-            >
-              <span className="gp-phase-header__title">
-                <Sparkles aria-hidden="true" className="gp-icon-violet" size={20} />
-                <span>Phase 5: Cultural Curation &amp; Trivia</span>
-                {getPhaseStatus(5)}
-              </span>
-              <span className="gp-phase-header__toggle">
-                <span>{isPhase5Expanded ? 'Collapse' : 'Expand'}</span>
-                {isPhase5Expanded ? <ChevronDown aria-hidden="true" size={20} /> : <ChevronRight aria-hidden="true" size={20} />}
-              </span>
-            </button>
-          </header>
-
-          {isPhase5Expanded && (
-            <div className="gp-phase-body">
-              {status === 'COMPLETED' ? (
-                <div className="gp-phase-outcome">
-                  <CheckCircle aria-hidden="true" className="gp-outcome-icon is-success" size={32} />
-                  <div>
-                    <h3 className="gp-outcome-title">Curation Complete</h3>
-                    <p className="gp-outcome-copy is-success">Cultural summary, trivia questions, and instrument matches have been generated.</p>
-                  </div>
-                </div>
-              ) : status === 'FAILED' ? (
-                <div className="gp-phase-outcome">
-                  <AlertCircle aria-hidden="true" className="gp-outcome-icon is-warning" size={32} />
-                  <div>
-                    <h3 className="gp-outcome-title">Curation Skipped</h3>
-                    <p className="gp-outcome-copy is-warning">Pipeline failed before curation could complete. Retry the generation to generate curation details.</p>
-                  </div>
-                </div>
-              ) : (
-                <div className="gp-phase-waiting">
-                  <Loader2 aria-hidden="true" className="gp-spin gp-spinner" size={32} />
-                  <p>Generating cultural summary, trivia, &amp; instrument matches...</p>
-                </div>
-              )}
+        <PhaseAccordionCard
+          icon={<Sparkles aria-hidden="true" className="gp-icon-violet" size={20} />}
+          isExpanded={isPhase5Expanded}
+          onCollapse={() => setIsPhase5Expanded(false)}
+          onToggle={() => setIsPhase5Expanded((prev) => !prev)}
+          statusTag={getPhaseStatus(5)}
+          title="Phase 5: Cultural Curation & Trivia"
+        >
+          {status === 'COMPLETED' ? (
+            <div className="gp-phase-outcome">
+              <CheckCircle aria-hidden="true" className="gp-outcome-icon is-success" size={32} />
+              <div>
+                <h3 className="gp-outcome-title">Curation Complete</h3>
+                <p className="gp-outcome-copy is-success">Cultural summary, trivia questions, and instrument matches have been generated.</p>
+              </div>
+            </div>
+          ) : status === 'FAILED' ? (
+            <div className="gp-phase-outcome">
+              <AlertCircle aria-hidden="true" className="gp-outcome-icon is-warning" size={32} />
+              <div>
+                <h3 className="gp-outcome-title">Curation Skipped</h3>
+                <p className="gp-outcome-copy is-warning">Pipeline failed before curation could complete. Retry the generation to generate curation details.</p>
+              </div>
+            </div>
+          ) : (
+            <div className="gp-phase-waiting">
+              <Loader2 aria-hidden="true" className="gp-spin gp-spinner" size={32} />
+              <p>Generating cultural summary, trivia, &amp; instrument matches...</p>
             </div>
           )}
-        </section>
+        </PhaseAccordionCard>
       </div>
     </CreatorPageShell>
   )

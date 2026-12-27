@@ -15,10 +15,14 @@ const {
     buildTimedSegmentsFromWords,
     chunkWordsForAi,
     DEFAULT_TRANSCRIPTION_MODEL,
+    extractProperNounWordIndices,
     filterWhisperHallucinations,
     formatLyricsDraft,
     getTranscriptionConfigStatus,
     isPromptEcho,
+    normalizeLyricBlockWords,
+    normalizeLyricLineText,
+    normalizeLyricWordCasing,
     transcribeMediaBuffer,
 } = require('../services/transcriptionService');
 
@@ -144,17 +148,17 @@ describe('transcription service', () => {
             {
                 start: 4.35,
                 end: 4.72,
-                text: 'yeah',
-                words: [{ word: 'yeah', start: 4.35, end: 4.72 }],
+                text: 'Yeah',
+                words: [{ word: 'Yeah', start: 4.35, end: 4.72 }],
             },
             {
                 start: 5.55,
                 end: 9.2,
-                text: 'okay',
-                words: [{ word: 'okay', start: 5.55, end: 9.2 }],
+                text: 'Okay',
+                words: [{ word: 'Okay', start: 5.55, end: 9.2 }],
             },
         ]);
-        expect(result.lyrics).toBe("You're feeling down.\nStop living in thoughts,\nyeah\nokay");
+        expect(result.lyrics).toBe("You're feeling down.\nStop living in thoughts,\nYeah\nOkay");
     });
 
     test('splits a continuous unpunctuated vocal run into short blocks suitable for multi-block scenes', async () => {
@@ -180,8 +184,9 @@ describe('transcription service', () => {
         for (const seg of segments) {
             expect(seg.text.split(/\s+/).length).toBeLessThanOrEqual(7);
             expect(seg.end - seg.start).toBeLessThanOrEqual(3.81);
+            expect(seg.text[0]).toBe(seg.text[0].toUpperCase());
         }
-        expect(segments.map((s) => s.text).join(' ')).toBe(words.map((w) => w.word).join(' '));
+        expect(segments.map((s) => s.text).join(' ').toLowerCase()).toBe(words.map((w) => w.word).join(' ').toLowerCase());
     });
 
     test('falls back cleanly to segment timestamps when Whisper omits words', async () => {
@@ -221,10 +226,12 @@ describe('transcription service', () => {
             expect(seg.id).toBeUndefined();
             expect(seg.text.split(/\s+/).length).toBeLessThanOrEqual(7);
             expect(seg.end).toBeLessThanOrEqual(28);
+            expect(seg.text[0]).toBe(seg.text[0].toUpperCase());
         }
-        expect(result.segments.map((seg) => seg.text).join(' ')).toBe(
-            "you're feeling kind of down from all of this emotions you're keeping inside I stop living in your thoughts what a sick emotion keeping you up yeah so you could be wrong"
+        expect(result.segments.map((seg) => seg.text).join(' ').toLowerCase()).toBe(
+            "you're feeling kind of down from all of this emotions you're keeping inside i stop living in your thoughts what a sick emotion keeping you up yeah so you could be wrong"
         );
+        expect(result.segments.some((seg) => /\bI\b/.test(seg.text))).toBe(true);
     });
 
     test('buildTimedSegmentsFromWords returns empty array for missing or invalid words', () => {
@@ -305,16 +312,16 @@ describe('transcription service', () => {
 
         expect(aiCreate).toHaveBeenCalledTimes(1);
         expect(result.segments).toMatchObject([
-            { start: 0, end: 3.54, text: "you're feeling kind of down" },
-            { start: 3.54, end: 7.24, text: 'from all of this emotions' },
-            { start: 7.24, end: 10.68, text: "you're keeping inside" },
+            { start: 0, end: 3.54, text: "You're feeling kind of down" },
+            { start: 3.54, end: 7.24, text: 'From all of this emotions' },
+            { start: 7.24, end: 10.68, text: "You're keeping inside" },
             { start: 10.68, end: 16.5, text: 'I stop living in your thoughts' },
-            { start: 16.5, end: 20.4, text: 'what a sick emotion' },
-            { start: 20.4, end: 24.88, text: 'keeping you up yeah' },
-            { start: 24.88, end: 27.36, text: 'so you could be wrong' },
+            { start: 16.5, end: 20.4, text: 'What a sick emotion' },
+            { start: 20.4, end: 24.88, text: 'Keeping you up yeah' },
+            { start: 24.88, end: 27.36, text: 'So you could be wrong' },
         ]);
         expect(result.segments[0].words).toEqual([
-            { word: "you're", start: 0, end: 0.5 },
+            { word: "You're", start: 0, end: 0.5 },
             { word: 'feeling', start: 0.5, end: 1.4 },
             { word: 'kind', start: 1.4, end: 2.1 },
             { word: 'of', start: 2.1, end: 2.6 },
@@ -386,9 +393,9 @@ describe('transcription service', () => {
             {
                 start: 0,
                 end: 3.1,
-                text: 'stop living in your thoughts',
+                text: 'Stop living in your thoughts',
                 words: [
-                    { word: 'stop', start: 0, end: 0.8 },
+                    { word: 'Stop', start: 0, end: 0.8 },
                     { word: 'living', start: 0.8, end: 1.5 },
                     { word: 'in', start: 1.5, end: 1.9 },
                     { word: 'your', start: 1.9, end: 2.3 },
@@ -398,8 +405,8 @@ describe('transcription service', () => {
             {
                 start: 3.1,
                 end: 4.9,
-                text: 'tonight',
-                words: [{ word: 'tonight', start: 3.1, end: 4.9 }],
+                text: 'Tonight',
+                words: [{ word: 'Tonight', start: 3.1, end: 4.9 }],
             },
         ]);
 
@@ -454,9 +461,9 @@ describe('transcription service', () => {
         expect(aiCreate).toHaveBeenCalledTimes(1);
         expect(result.segments).toHaveLength(3);
         expect(result.segments.map((s) => s.text)).toEqual([
-            "you're feeling kind of down",
+            "You're feeling kind of down",
             'I stop living in your thoughts',
-            'what a sick emotion',
+            'What a sick emotion',
         ]);
         expect(result.segments[0].start).toBe(0);
         expect(result.segments[0].end).toBe(11);
@@ -555,5 +562,181 @@ describe('transcription service', () => {
             status: 422,
             message: expect.stringMatching(/no usable vocals/i),
         });
+    });
+
+    test('normalizes Whisper phantom mid-line capitals in both AI and deterministic modes', async () => {
+        const lines = [
+            ['Uncertainty', 'enveloping', 'My', 'mind'],
+            ['and', 'my', 'heart', 'Start', 'vanishing'],
+            ["I'm", 'slipping', 'through', 'The', 'cracks'],
+            ['of', 'a', 'dark', 'Eternity'],
+            ['till', 'I', "can't", 'Break', 'free'],
+            ['and', 'maybe', "It's", 'a', 'dream'],
+        ];
+
+        const words = [];
+        const blockRanges = [];
+        let cursor = 0;
+        for (const line of lines) {
+            const startWord = words.length;
+            for (const token of line) {
+                words.push({ word: token, start: cursor, end: Number((cursor + 0.4).toFixed(2)) });
+                cursor = Number((cursor + 0.4).toFixed(2));
+            }
+            blockRanges.push({ startWord, endWord: words.length - 1 });
+            cursor = Number((cursor + 0.8).toFixed(2));
+        }
+
+        const expectedTexts = [
+            'Uncertainty enveloping my mind',
+            'And my heart start vanishing',
+            "I'm slipping through the cracks",
+            'Of a dark eternity',
+            "Till I can't break free",
+            "And maybe it's a dream",
+        ];
+
+        const aiCreate = jest.fn().mockResolvedValue({
+            choices: [{
+                message: {
+                    content: JSON.stringify({ blocks: blockRanges, properNounWords: [] }),
+                },
+            }],
+        });
+
+        mockSuccessfulTranscription({
+            duration: cursor + 1,
+            text: words.map((w) => w.word).join(' '),
+            words,
+            segments: [],
+        });
+
+        const aiResult = await transcribeMediaBuffer({
+            fileName: 'bad-apple.mp3',
+            mediaBuffer: Buffer.from('test audio'),
+            mimeType: 'audio/mpeg',
+            refineBlocksWithAi: true,
+            aiClient: { chat: { completions: { create: aiCreate } } },
+        });
+
+        expect(aiResult.segments.map((s) => s.text)).toEqual(expectedTexts);
+        expect(aiResult.segments[0].words.map((w) => w.word)).toEqual(['Uncertainty', 'enveloping', 'my', 'mind']);
+        expect(aiResult.segments[1].words.map((w) => w.word)).toEqual(['And', 'my', 'heart', 'start', 'vanishing']);
+        expect(aiResult.segments[2].words.map((w) => w.word)).toEqual(["I'm", 'slipping', 'through', 'the', 'cracks']);
+        expect(aiResult.segments[3].words.map((w) => w.word)).toEqual(['Of', 'a', 'dark', 'eternity']);
+
+        const deterministicSegments = buildTimedSegmentsFromWords(words, cursor + 1);
+        expect(deterministicSegments.map((s) => s.text)).toEqual(expectedTexts);
+        expect(deterministicSegments[4].words.map((w) => w.word)).toEqual(['Till', 'I', "can't", 'break', 'free']);
+        expect(deterministicSegments[5].words.map((w) => w.word)).toEqual(['And', 'maybe', "it's", 'a', 'dream']);
+    });
+
+    test('preserves LLM-flagged properNounWords and ignores invalid indices or omitted field', async () => {
+        const rawWords = [
+            'walking', 'past', 'My', 'Singapore', 'Merlion',
+            'near', 'The', 'MRT', 'and', "McDonald's", 'at', 'changi',
+        ];
+        const words = rawWords.map((word, idx) => ({
+            word,
+            start: Number((idx * 0.4).toFixed(2)),
+            end: Number((idx * 0.4 + 0.35).toFixed(2)),
+        }));
+
+        mockSuccessfulTranscription({
+            duration: 6,
+            text: rawWords.join(' '),
+            words,
+            segments: [],
+        });
+
+        const aiCreateWithProperNouns = jest.fn().mockResolvedValue({
+            choices: [{
+                message: {
+                    content: JSON.stringify({
+                        blocks: [
+                            { startWord: 0, endWord: 4 },
+                            { startWord: 5, endWord: 11 },
+                        ],
+                        properNounWords: [3, 4, 7, 9, 11, -1, 99, 'bad', 3.5],
+                    }),
+                },
+            }],
+        });
+
+        const result = await transcribeMediaBuffer({
+            fileName: 'sg.mp3',
+            mediaBuffer: Buffer.from('test audio'),
+            mimeType: 'audio/mpeg',
+            refineBlocksWithAi: true,
+            aiClient: { chat: { completions: { create: aiCreateWithProperNouns } } },
+        });
+
+        expect(result.segments.map((s) => s.text)).toEqual([
+            'Walking past my Singapore Merlion',
+            "Near the MRT and McDonald's at Changi",
+        ]);
+        expect(result.segments[1].words.map((w) => w.word)).toEqual([
+            'Near', 'the', 'MRT', 'and', "McDonald's", 'at', 'Changi',
+        ]);
+
+        const extracted = extractProperNounWordIndices({ properNounWords: [0, 2, -1, 5, 'x', null] }, 3);
+        expect(Array.from(extracted)).toEqual([0, 2]);
+        expect(Array.from(extractProperNounWordIndices({}, 3))).toEqual([]);
+
+        const aiCreateWithoutField = jest.fn().mockResolvedValue({
+            choices: [{
+                message: {
+                    content: JSON.stringify({
+                        blocks: [
+                            { startWord: 0, endWord: 4 },
+                            { startWord: 5, endWord: 11 },
+                        ],
+                    }),
+                },
+            }],
+        });
+
+        const withoutFieldResult = await transcribeMediaBuffer({
+            fileName: 'sg.mp3',
+            mediaBuffer: Buffer.from('test audio'),
+            mimeType: 'audio/mpeg',
+            refineBlocksWithAi: true,
+            aiClient: { chat: { completions: { create: aiCreateWithoutField } } },
+        });
+
+        expect(aiCreateWithoutField).toHaveBeenCalledTimes(1);
+        expect(withoutFieldResult.segments.map((s) => s.text)).toEqual([
+            'Walking past my Singapore Merlion',
+            "Near the MRT and mcdonald's at Changi",
+        ]);
+    });
+
+    test('handles casing edge cases for I contractions, punctuation, SG builtins, placeholders, and non-Latin scripts', () => {
+        expect(normalizeLyricWordCasing('i')).toBe('I');
+        expect(normalizeLyricWordCasing("i'm")).toBe("I'm");
+        expect(normalizeLyricWordCasing("I'LL")).toBe("I'll");
+        expect(normalizeLyricWordCasing("i've")).toBe("I've");
+        expect(normalizeLyricWordCasing("i'd")).toBe("I'd");
+        expect(normalizeLyricWordCasing("i'mma")).toBe("I'mma");
+        expect(normalizeLyricWordCasing('i’m')).toBe('I’m');
+        expect(normalizeLyricWordCasing("(i'm")).toBe("(I'm");
+        expect(normalizeLyricWordCasing('i?')).toBe('I?');
+        expect(normalizeLyricWordCasing("it's")).toBe("it's");
+        expect(normalizeLyricWordCasing('if')).toBe('if');
+        expect(normalizeLyricWordCasing('in')).toBe('in');
+        expect(normalizeLyricWordCasing('is')).toBe('is');
+        expect(normalizeLyricWordCasing("singapore's")).toBe("Singapore's");
+        expect(normalizeLyricWordCasing('MRT')).toBe('MRT');
+        expect(normalizeLyricWordCasing('mrt')).toBe('mrt');
+        expect(normalizeLyricWordCasing('iPhone', { isProperNoun: true })).toBe('iPhone');
+
+        expect(normalizeLyricLineText("'cause we both know")).toBe("'Cause we both know");
+        expect(normalizeLyricLineText('(oh my heart)')).toBe('(Oh my heart)');
+        expect(normalizeLyricLineText('[Instrumental Breakdown]')).toBe('[Instrumental Breakdown]');
+        expect(normalizeLyricLineText('我們一起走過這條街道')).toBe('我們一起走過這條街道');
+        expect(normalizeLyricLineText('君の名は今日も風の中で響いている')).toBe('君の名は今日も風の中で響いている');
+        expect(normalizeLyricLineText('என் நெஞ்சம் பாடுதே')).toBe('என் நெஞ்சம் பாடுதே');
+        expect(normalizeLyricLineText('aku selalu cinta Di dalam hati')).toBe('Aku selalu cinta di dalam hati');
+        expect(normalizeLyricBlockWords(['a', 'singapore', 'MRT', 'Train'])).toEqual(['A', 'Singapore', 'MRT', 'train']);
     });
 });

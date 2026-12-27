@@ -2131,6 +2131,10 @@
   padding: 1.25rem;
 }
 
+.gp-phase-card {
+  cursor: pointer;
+}
+
 .gp-status-card.is-awaiting-review {
   border-color: rgba(212, 163, 89, 0.45);
 }
@@ -2435,6 +2439,12 @@
   width: 100%;
 }
 
+.gp-phase-header:focus-visible {
+  border-radius: 8px;
+  outline: 2px solid #c4b5fd;
+  outline-offset: 2px;
+}
+
 .gp-phase-header__title {
   align-items: center;
   display: inline-flex;
@@ -2471,6 +2481,19 @@
   gap: 0.9rem;
   min-width: 0;
   padding-top: 0.9rem;
+}
+
+.gp-phase-body[hidden] {
+  display: none;
+}
+
+.gp-phase-outcome,
+.gp-scene-card,
+.gp-frame-card,
+.gp-editor-bar,
+.gp-gap-banner,
+.gp-review-sticky-bar {
+  cursor: default;
 }
 
 .gp-phase-waiting,
@@ -2530,8 +2553,7 @@
 .gp-scene-count-badge,
 .gp-time-pill,
 .gp-chorus-badge,
-.gp-instrumental-badge,
-.gp-frame-count-pill {
+.gp-instrumental-badge {
   background: #1e293b;
   border: 1px solid rgba(255, 255, 255, 0.14);
   border-radius: 999px;
@@ -4982,7 +5004,7 @@
   .judgement {
     font-size: clamp(2rem, 5dvw, 3.5rem);
     text-align: center;
-    top: 32%;
+    top: 25%;
     white-space: nowrap;
   }
 

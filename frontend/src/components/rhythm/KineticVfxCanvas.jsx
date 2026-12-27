@@ -185,7 +185,7 @@ export default function KineticVfxCanvas({
 
       const state = stateRef.current
       const focalX = width * 0.5
-      const focalY = height * (isHoloboxPortrait ? 0.58 : 0.32)
+      const focalY = height * (isHoloboxPortrait ? 0.37 : 0.32)
 
       ctx.clearRect(0, 0, width, height)
 

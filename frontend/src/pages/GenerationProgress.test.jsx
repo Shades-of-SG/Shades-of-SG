@@ -777,4 +777,184 @@ describe('GenerationProgress SceneBlockEditor', () => {
     expect(screen.getByRole('button', { name: /Retry \/ Resume Generation/i })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /Stop Generation/i })).not.toBeInTheDocument()
   })
+
+  it('expands and collapses all 5 phases via header button and dark-blue backdrop clicks without collapsing on inner content box clicks', async () => {
+    const completedJob = {
+      id: 'job-completed-phases',
+      songId: 'song-completed-phases',
+      status: 'COMPLETED',
+      song: {
+        id: 'song-completed-phases',
+        title: 'Bad Apple',
+        artist: 'Touhou, Cristina Vee',
+        audioUrl: 'https://res.cloudinary.com/demo/video/upload/bad-apple.mp4',
+        videoUrl: 'https://res.cloudinary.com/demo/video/upload/bad-apple.mp4',
+        transcriptionSegments: [{ id: 'seg-1', start: 0, end: 4.66, text: '[Instrumental Buildup]' }],
+        sceneSegments: [
+          {
+            id: 'scene-1',
+            startTime: 0,
+            endTime: 4.66,
+            lyrics: '[Instrumental Buildup]',
+            visualPrompt: 'Wide establishing view beneath concentric carousel rings.',
+            generatedFrames: [{ id: 'f1', imageUrl: 'https://example.com/frame1.png' }],
+          },
+          {
+            id: 'scene-2',
+            startTime: 4.66,
+            endTime: 8.16,
+            lyrics: '[Instrumental Drop — High Energy]',
+            visualPrompt: 'Shockwave bursts across monochrome plain.',
+            generatedFrames: [{ id: 'f2', imageUrl: 'https://example.com/frame2.png' }],
+          },
+        ],
+      },
+    }
+
+    vi.stubGlobal('fetch', vi.fn(async () => jsonResponse({ success: true, data: completedJob })))
+
+    render(
+      <MemoryRouter initialEntries={['/creator/generation/job-completed-phases']}>
+        <AuthProvider>
+          <Routes>
+            <Route element={<GenerationProgress />} path="/creator/generation/:id" />
+          </Routes>
+        </AuthProvider>
+      </MemoryRouter>
+    )
+
+    await screen.findByText('Your cinematic video has been assembled successfully!')
+
+    const phaseConfigs = [
+      { name: /Phase 1: Audio & Lyric Extraction/i, innerSelector: '.gp-phase-outcome', backdropSelector: '.gp-phase-body' },
+      { name: /Phase 2: AI Scene Planning/i, innerSelector: '.gp-scene-card', backdropSelector: '.gp-readonly-scenes' },
+      { name: /Phase 3: Image Generation/i, innerSelector: '.gp-frame-card', backdropSelector: '.gp-frames-grid' },
+      { name: /Phase 4: Video Assembly/i, innerSelector: '.gp-phase-outcome', backdropSelector: '.gp-phase-body' },
+      { name: /Phase 5: Cultural Curation & Trivia/i, innerSelector: '.gp-phase-outcome', backdropSelector: '.gp-phase-body' },
+    ]
+
+    for (const { name, innerSelector, backdropSelector } of phaseConfigs) {
+      const headerBtn = screen.getByRole('button', { name })
+      const card = headerBtn.closest('.gp-phase-card')
+      expect(headerBtn).toHaveAttribute('aria-expanded', 'false')
+
+      // Expand and collapse back via header button
+      fireEvent.click(headerBtn)
+      expect(headerBtn).toHaveAttribute('aria-expanded', 'true')
+      fireEvent.click(headerBtn)
+      expect(headerBtn).toHaveAttribute('aria-expanded', 'false')
+
+      // Expand via clicking outer dark-blue card padding while collapsed
+      fireEvent.click(card)
+      expect(headerBtn).toHaveAttribute('aria-expanded', 'true')
+
+      // Clicking inside the inner content box keeps it expanded
+      const innerBox = card.querySelector(innerSelector)
+      expect(innerBox).not.toBeNull()
+      fireEvent.click(innerBox)
+      expect(headerBtn).toHaveAttribute('aria-expanded', 'true')
+
+      // Phase 2 prompt readonly paragraph stays expanded too
+      if (name.test('Phase 2: AI Scene Planning')) {
+        const promptReadonly = card.querySelector('.gp-prompt-readonly')
+        expect(promptReadonly).not.toBeNull()
+        fireEvent.click(promptReadonly)
+        expect(headerBtn).toHaveAttribute('aria-expanded', 'true')
+
+        // Dragging/selecting from inside inner content box out onto outer card does not collapse
+        fireEvent.mouseDown(innerBox)
+        fireEvent.click(card)
+        expect(headerBtn).toHaveAttribute('aria-expanded', 'true')
+      }
+
+      // Clicking dark-blue backdrop inside the card outside the inner content box collapses it
+      const backdrop = card.querySelector(backdropSelector)
+      expect(backdrop).not.toBeNull()
+      fireEvent.mouseDown(backdrop)
+      fireEvent.click(backdrop)
+      expect(headerBtn).toHaveAttribute('aria-expanded', 'false')
+
+      // Re-expand and verify clicking outer card padding while expanded also collapses it
+      fireEvent.click(headerBtn)
+      expect(headerBtn).toHaveAttribute('aria-expanded', 'true')
+      fireEvent.mouseDown(card)
+      fireEvent.click(card)
+      expect(headerBtn).toHaveAttribute('aria-expanded', 'false')
+    }
+  })
+
+  it('keeps Phase 2 SceneBlockEditor edits intact when collapsing via dark-blue backdrop and ignores clicks on inner editor elements', async () => {
+    const mockJob = {
+      id: 'job-review-collapse',
+      songId: 'song-review-collapse',
+      status: 'AWAITING_REVIEW',
+      song: {
+        id: 'song-review-collapse',
+        title: 'Review Song',
+        artist: 'SG Artist',
+        durationSecs: 30,
+        transcriptionSegments: [{ id: 'seg-1', start: 5, end: 10, text: 'Chorus line' }],
+        sceneSegments: [
+          {
+            id: 'scene-1',
+            startTime: 5,
+            endTime: 10,
+            lyrics: 'Chorus line',
+            visualPrompt: 'Original prompt text',
+            blocks: [{ id: 'seg-1', startTime: 5, endTime: 10, text: 'Chorus line' }],
+          },
+        ],
+      },
+    }
+
+    vi.stubGlobal('fetch', vi.fn(async () => jsonResponse({ success: true, data: mockJob })))
+
+    render(
+      <MemoryRouter initialEntries={['/creator/generation/job-review-collapse']}>
+        <AuthProvider>
+          <Routes>
+            <Route element={<GenerationProgress />} path="/creator/generation/:id" />
+          </Routes>
+        </AuthProvider>
+      </MemoryRouter>
+    )
+
+    const textarea = await screen.findByDisplayValue('Original prompt text')
+    const headerBtn = screen.getByRole('button', { name: /Phase 2: AI Scene Planning/i })
+    const card = headerBtn.closest('.gp-phase-card')
+    const body = card.querySelector('.gp-phase-body')
+
+    expect(headerBtn).toHaveAttribute('aria-expanded', 'true')
+
+    // Edit prompt text
+    fireEvent.change(textarea, { target: { value: 'Updated unsaved prompt text' } })
+
+    // Clicking inside inner editor boxes and controls does not collapse Phase 2
+    for (const selector of ['.gp-scene-card', '.gp-editor-bar', '.gp-gap-banner', '.gp-review-sticky-bar', '.gp-add-scene-btn']) {
+      const el = card.querySelector(selector)
+      expect(el).not.toBeNull()
+      fireEvent.mouseDown(el)
+      fireEvent.click(el)
+      expect(headerBtn).toHaveAttribute('aria-expanded', 'true')
+    }
+
+    // Clicking the dark-blue gap inside .gp-editor-stack collapses Phase 2 and hides the body while keeping state mounted
+    const editorStack = card.querySelector('.gp-editor-stack')
+    fireEvent.mouseDown(editorStack)
+    fireEvent.click(editorStack)
+    expect(headerBtn).toHaveAttribute('aria-expanded', 'false')
+    expect(body).toHaveAttribute('hidden')
+
+    // Re-expand and confirm unsaved prompt edit is preserved
+    fireEvent.click(headerBtn)
+    expect(headerBtn).toHaveAttribute('aria-expanded', 'true')
+    expect(body).not.toHaveAttribute('hidden')
+    expect(screen.getByDisplayValue('Updated unsaved prompt text')).toBeInTheDocument()
+
+    // Clicking the dark-blue .gp-phase-body backdrop also collapses Phase 2
+    fireEvent.mouseDown(body)
+    fireEvent.click(body)
+    expect(headerBtn).toHaveAttribute('aria-expanded', 'false')
+    expect(body).toHaveAttribute('hidden')
+  })
 })
