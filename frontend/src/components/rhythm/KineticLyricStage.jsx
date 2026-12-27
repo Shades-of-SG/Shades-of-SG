@@ -14,11 +14,13 @@ function resolveEffectiveMode(rawMode, fxMode) {
 
 export default function KineticLyricStage({
   activeState,
+  anchorMode = null,
   fxMode = 'full',
   isHoloboxPortrait = false,
   isInverted = false,
   palette,
 }) {
+  const resolvedAnchor = anchorMode || (isHoloboxPortrait ? 'holobox' : 'desktop')
   const cue = activeState?.cue || null
   const cueIndex = activeState?.cueIndex ?? -1
   const wordIndex = activeState?.wordIndex ?? -1
@@ -45,7 +47,7 @@ export default function KineticLyricStage({
     <div
       aria-hidden="true"
       className="rhythm-kinetic-lyrics"
-      data-anchor={isHoloboxPortrait ? 'holobox' : 'desktop'}
+      data-anchor={resolvedAnchor}
       data-fx-mode={fxMode}
       data-inverted={isInverted ? 'true' : 'false'}
       data-mode={mode || 'idle'}

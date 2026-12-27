@@ -4524,6 +4524,11 @@
     min-width: max(56px, 3.5rem);
   }
 
+  .custom-video-player__caption-chevron {
+    min-height: max(56px, 3.5rem);
+    min-width: max(48px, 3rem);
+  }
+
   .site-footer {
     align-items: start;
     gap: 1.5rem clamp(1.25rem, 3dvw, 2.5rem);
@@ -4757,6 +4762,15 @@
     flex: 1 1 100%;
     min-height: max(56px, 3.5rem);
     order: -1;
+  }
+
+  .custom-video-player__caption-menu {
+    min-width: max(260px, 16rem);
+  }
+
+  .custom-video-player__caption-option {
+    min-height: max(56px, 3.5rem);
+    padding: 0.75rem 1rem;
   }
 
   .custom-video-scrubber {

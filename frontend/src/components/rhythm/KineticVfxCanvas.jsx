@@ -91,6 +91,7 @@ function createSparkBurst(originX, originY, color, count) {
 }
 
 export default function KineticVfxCanvas({
+  anchorMode = null,
   audioTimeRef,
   beatHitPulseRef,
   fxMode = 'full',
@@ -101,6 +102,7 @@ export default function KineticVfxCanvas({
   phase,
   script,
 }) {
+  const resolvedAnchor = anchorMode || (isHoloboxPortrait ? 'holobox' : 'desktop')
   const canvasRef = useRef(null)
   const stateRef = useRef({
     ambient: [],
@@ -185,23 +187,35 @@ export default function KineticVfxCanvas({
 
       const state = stateRef.current
       const focalX = width * 0.5
-      const focalY = height * (isHoloboxPortrait ? 0.37 : 0.32)
+      const focalY = height * (resolvedAnchor === 'player' ? 0.5 : resolvedAnchor === 'holobox' ? 0.37 : 0.32)
 
       ctx.clearRect(0, 0, width, height)
 
       // Trigger events strictly during active playback
       if (phase === 'playing') {
-        const audioMs = Number(audioTimeRef?.current) || 0
-        if (state.lastAudioMs >= 0 && audioMs + 150 < state.lastAudioMs) {
-          // Audio rewound or restarted
-          state.nextEventIdx = events.findIndex((e) => e.timeMs >= audioMs)
-          if (state.nextEventIdx < 0) state.nextEventIdx = events.length
+        const clearActiveBursts = () => {
           state.shards = []
           state.cracks = []
           state.sparks = []
           state.shockwaves = []
           state.glowPulses = []
           state.invertFlashMs = 0
+          if (state.lastInvertActive) {
+            state.lastInvertActive = false
+            callbacksRef.current.onInvertFlashChange?.(false)
+          }
+        }
+        const audioMs = Number(audioTimeRef?.current) || 0
+        if (state.lastAudioMs < 0) {
+          if (audioMs > 450) {
+            state.nextEventIdx = events.findIndex((e) => e.timeMs >= audioMs)
+            if (state.nextEventIdx < 0) state.nextEventIdx = events.length
+          }
+        } else if (audioMs + 150 < state.lastAudioMs || audioMs - state.lastAudioMs > 600) {
+          // Audio rewound, restarted, or scrubbed forward
+          state.nextEventIdx = events.findIndex((e) => e.timeMs >= audioMs)
+          if (state.nextEventIdx < 0) state.nextEventIdx = events.length
+          clearActiveBursts()
         }
 
         while (state.nextEventIdx < events.length && events[state.nextEventIdx].timeMs <= audioMs) {
@@ -413,7 +427,7 @@ export default function KineticVfxCanvas({
       if (rafId !== null) cancelAnimationFrame(rafId)
       observer?.disconnect()
     }
-  }, [audioTimeRef, beatHitPulseRef, fxMode, isHoloboxPortrait, isReducedMotion, phase, script])
+  }, [audioTimeRef, beatHitPulseRef, fxMode, isReducedMotion, phase, resolvedAnchor, script])
 
   return (
     <canvas

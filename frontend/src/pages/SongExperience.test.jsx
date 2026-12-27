@@ -25,8 +25,10 @@ const song = {
   artist: 'Community Artist',
   audioUrl: 'https://media.example/audio.mp3',
   createdAt: '2026-08-01T00:00:00.000Z',
+  durationSecs: 185,
   id: 'song-1',
   instruments: [],
+  rhythmKineticLyrics: { version: 1, cues: [] },
   sceneFrames: [
     { id: 'f1', sceneSegmentId: 's1', startTime: 0, endTime: 10, imageUrl: 'https://img.example/frame-1.jpg' },
   ],
@@ -74,14 +76,17 @@ describe('Song experience analytics', () => {
     )
   })
 
-  it('passes audioSrc, sceneFrames, and aspectRatio to CustomVideoPlayer', async () => {
+  it('passes audioSrc, sceneFrames, aspectRatio, and kinetic lyric props to CustomVideoPlayer', async () => {
     renderPage()
 
     expect(await screen.findByRole('button', { name: 'Play song media' })).toBeInTheDocument()
     expect(mocks.playerProps).toMatchObject({
       aspectRatio: '1:1',
       audioSrc: 'https://media.example/audio.mp3',
+      kineticLyrics: song.rhythmKineticLyrics,
       sceneFrames: song.sceneFrames,
+      songDurationSecs: 185,
+      songTitle: 'Our Singapore Story',
     })
   })
 

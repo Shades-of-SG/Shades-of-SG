@@ -1,8 +1,10 @@
-import { useState, useRef, useEffect, useCallback, useMemo } from 'react'
-import { Play, Pause, SkipBack, SkipForward, Maximize, Minimize, Subtitles } from 'lucide-react'
+import { useState, useRef, useEffect, useCallback, useMemo, useId } from 'react'
+import { Play, Pause, SkipBack, SkipForward, Maximize, Minimize, Subtitles, ChevronUp, Check } from 'lucide-react'
 import { getActiveCaptionText, normalizeCaptionSegments } from '../../utils/captions'
+import { resolveKineticLyricsScript } from '../../utils/kineticLyricsResolver'
 import { getActiveSceneFrameIndex, normalizeSceneFrames, resolveSceneFrameAspectRatio } from '../../utils/sceneFrames'
 import useSceneFramePlayback from '../../hooks/useSceneFramePlayback'
+import RhythmKineticStage from '../rhythm/RhythmKineticStage'
 import './CustomVideoPlayer.css'
 
 /**
@@ -29,6 +31,9 @@ export default function CustomVideoPlayer({
   audioSrc = '',
   sceneFrames = null,
   transcriptionSegments = null,
+  kineticLyrics = null,
+  songTitle = '',
+  songDurationSecs = null,
   poster,
   aspectRatio = null,
   onPlay,
@@ -36,15 +41,32 @@ export default function CustomVideoPlayer({
 }) {
   const mediaRef = useRef(null)
   const wrapperRef = useRef(null)
+  const stageRef = useRef(null)
   const lastFrameIndexRef = useRef(0)
+  const audioTimeRef = useRef(0)
+  const beatHitPulseRef = useRef(0)
+  const punchAnimRef = useRef(null)
+  const captionControlRef = useRef(null)
+  const captionTriggerRef = useRef(null)
+  const captionMenuRef = useRef(null)
+  const captionMenuOpenRef = useRef(false)
+  const captionMenuId = useId()
 
   const [isPlaying, setIsPlaying] = useState(false)
   const [hasStarted, setHasStarted] = useState(false)
+  const [hasEnded, setHasEnded] = useState(false)
   const [currentTime, setCurrentTime] = useState(0)
   const [duration, setDuration] = useState(0)
   const [detectedAspectRatio, setDetectedAspectRatio] = useState(null)
   const [showCaptions, setShowCaptions] = useState(true)
+  const [captionStyle, setCaptionStyle] = useState('classic')
+  const [isCaptionMenuOpen, setIsCaptionMenuOpen] = useState(false)
   const [isFullscreen, setIsFullscreen] = useState(false)
+  const [isReducedMotion, setIsReducedMotion] = useState(() => (
+    typeof window !== 'undefined'
+    && typeof window.matchMedia === 'function'
+    && window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  ))
 
   const normalizedFrames = useMemo(
     () => normalizeSceneFrames(sceneFrames),
@@ -75,6 +97,154 @@ export default function CustomVideoPlayer({
     [normalizedSegments, currentTime, hasCaptions]
   )
 
+  const kineticScript = useMemo(() => {
+    if (!hasCaptions && !kineticLyrics) return null
+    return resolveKineticLyricsScript(
+      {
+        title: songTitle,
+        durationSecs: songDurationSecs || 120,
+        transcriptionSegments,
+        rhythmKineticLyrics: kineticLyrics,
+      },
+      null,
+    )
+  }, [hasCaptions, kineticLyrics, songTitle, songDurationSecs, transcriptionSegments])
+
+  const hasKineticLyrics = Array.isArray(kineticScript?.cues) && kineticScript.cues.length > 0
+  const hasAnyCaptions = hasCaptions || hasKineticLyrics
+  const effectiveCaptionStyle = !hasCaptions && hasKineticLyrics ? 'kinetic' : captionStyle
+  const isKineticActive = showCaptions && effectiveCaptionStyle === 'kinetic' && hasKineticLyrics
+  const kineticPhase = isPlaying
+    ? 'playing'
+    : hasEnded
+      ? 'finished'
+      : (hasStarted || currentTime > 0)
+        ? 'paused'
+        : 'ready'
+
+  useEffect(() => {
+    captionMenuOpenRef.current = isCaptionMenuOpen
+  }, [isCaptionMenuOpen])
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return undefined
+    const motionQuery = window.matchMedia('(prefers-reduced-motion: reduce)')
+    if (!motionQuery) return undefined
+    const handleMotionChange = (event) => setIsReducedMotion(Boolean(event.matches))
+    if (typeof motionQuery.addEventListener === 'function') {
+      motionQuery.addEventListener('change', handleMotionChange)
+      return () => motionQuery.removeEventListener('change', handleMotionChange)
+    }
+    motionQuery.addListener?.(handleMotionChange)
+    return () => motionQuery.removeListener?.(handleMotionChange)
+  }, [])
+
+  const clearStagePunch = useCallback(() => {
+    if (punchAnimRef.current !== null) {
+      cancelAnimationFrame(punchAnimRef.current)
+      punchAnimRef.current = null
+    }
+    if (stageRef.current) {
+      stageRef.current.style.setProperty('--stage-scale', '1')
+      stageRef.current.style.setProperty('--stage-shake-x', '0px')
+      stageRef.current.style.setProperty('--stage-shake-y', '0px')
+    }
+  }, [])
+
+  const handleCameraPunch = useCallback(() => {
+    if (!isKineticActive || isReducedMotion || !stageRef.current) return
+    clearStagePunch()
+    const startedAt = performance.now()
+    const durationMs = 260
+    const step = (now) => {
+      const el = stageRef.current
+      if (!el) {
+        punchAnimRef.current = null
+        return
+      }
+      const progress = Math.min(1, (now - startedAt) / durationMs)
+      const decay = Math.pow(1 - progress, 2)
+      const scale = 1 + 0.065 * decay
+      const shakeX = Math.sin(progress * Math.PI * 5) * 6 * decay
+      const shakeY = Math.cos(progress * Math.PI * 4) * 3.5 * decay
+      el.style.setProperty('--stage-scale', scale.toFixed(4))
+      el.style.setProperty('--stage-shake-x', `${shakeX.toFixed(2)}px`)
+      el.style.setProperty('--stage-shake-y', `${shakeY.toFixed(2)}px`)
+      if (progress < 1) punchAnimRef.current = requestAnimationFrame(step)
+      else clearStagePunch()
+    }
+    punchAnimRef.current = requestAnimationFrame(step)
+  }, [clearStagePunch, isKineticActive, isReducedMotion])
+
+  useEffect(() => {
+    if (!isKineticActive) clearStagePunch()
+  }, [clearStagePunch, isKineticActive])
+
+  useEffect(() => {
+    return () => {
+      clearStagePunch()
+    }
+  }, [clearStagePunch])
+
+  const focusMenuOption = useCallback((index = 0) => {
+    const options = Array.from(captionMenuRef.current?.querySelectorAll('[role="menuitemradio"]') || [])
+    if (options.length === 0) return
+    const target = options[((index % options.length) + options.length) % options.length]
+    target?.focus({ preventScroll: true })
+  }, [])
+
+  const selectCaptionStyle = useCallback((nextStyle) => {
+    setCaptionStyle(nextStyle)
+    setShowCaptions(true)
+    setIsCaptionMenuOpen(false)
+    captionTriggerRef.current?.focus({ preventScroll: true })
+  }, [])
+
+  const handleCaptionTriggerKeyDown = useCallback((e) => {
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault()
+      setIsCaptionMenuOpen(true)
+      const preferredIndex = captionStyle === 'kinetic' ? 1 : 0
+      requestAnimationFrame(() => focusMenuOption(preferredIndex))
+    }
+  }, [captionStyle, focusMenuOption])
+
+  const handleCaptionMenuKeyDown = useCallback((e) => {
+    const options = Array.from(captionMenuRef.current?.querySelectorAll('[role="menuitemradio"]') || [])
+    const currentIndex = options.indexOf(document.activeElement)
+    if (e.key === 'Escape') {
+      e.preventDefault()
+      e.stopPropagation()
+      setIsCaptionMenuOpen(false)
+      captionTriggerRef.current?.focus({ preventScroll: true })
+    } else if (e.key === 'Tab') {
+      setIsCaptionMenuOpen(false)
+    } else if (e.key === 'ArrowDown') {
+      e.preventDefault()
+      focusMenuOption(currentIndex < 0 ? 0 : currentIndex + 1)
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault()
+      focusMenuOption(currentIndex < 0 ? options.length - 1 : currentIndex - 1)
+    } else if (e.key === 'Home') {
+      e.preventDefault()
+      focusMenuOption(0)
+    } else if (e.key === 'End') {
+      e.preventDefault()
+      focusMenuOption(options.length - 1)
+    }
+  }, [focusMenuOption])
+
+  useEffect(() => {
+    if (!isCaptionMenuOpen) return undefined
+    const handlePointerDown = (event) => {
+      if (!captionControlRef.current?.contains(event.target)) {
+        setIsCaptionMenuOpen(false)
+      }
+    }
+    document.addEventListener('pointerdown', handlePointerDown)
+    return () => document.removeEventListener('pointerdown', handlePointerDown)
+  }, [isCaptionMenuOpen])
+
   // ── Fullscreen handling ──
   useEffect(() => {
     const handleFullscreenChange = () => {
@@ -99,22 +269,25 @@ export default function CustomVideoPlayer({
     setShowControls(true)
     if (controlsTimeoutRef.current) clearTimeout(controlsTimeoutRef.current)
     controlsTimeoutRef.current = setTimeout(() => {
-      if (mediaRef.current && !mediaRef.current.paused) {
+      if (mediaRef.current && !mediaRef.current.paused && !captionMenuOpenRef.current) {
         setShowControls(false)
       }
     }, 2500)
   }, [])
 
   useEffect(() => {
-    if (!useSceneFrameMode || !isPlaying) return undefined
+    if ((!useSceneFrameMode && !isKineticActive) || !isPlaying) return undefined
     let rafId = null
     const tick = () => {
       const media = mediaRef.current
       if (media && !media.paused) {
-        const nextIdx = getActiveSceneFrameIndex(normalizedFrames, media.currentTime)
-        if (nextIdx !== lastFrameIndexRef.current) {
-          lastFrameIndexRef.current = nextIdx
-          setCurrentTime(media.currentTime)
+        audioTimeRef.current = (media.currentTime || 0) * 1000
+        if (useSceneFrameMode) {
+          const nextIdx = getActiveSceneFrameIndex(normalizedFrames, media.currentTime)
+          if (nextIdx !== lastFrameIndexRef.current) {
+            lastFrameIndexRef.current = nextIdx
+            setCurrentTime(media.currentTime)
+          }
         }
       }
       rafId = requestAnimationFrame(tick)
@@ -123,10 +296,10 @@ export default function CustomVideoPlayer({
     return () => {
       if (rafId !== null) cancelAnimationFrame(rafId)
     }
-  }, [useSceneFrameMode, isPlaying, normalizedFrames])
+  }, [useSceneFrameMode, isKineticActive, isPlaying, normalizedFrames])
 
   useEffect(() => {
-    if (!isPlaying) {
+    if (!isPlaying || isCaptionMenuOpen) {
       if (controlsTimeoutRef.current) clearTimeout(controlsTimeoutRef.current)
       const timer = setTimeout(() => setShowControls(true), 0)
       return () => clearTimeout(timer)
@@ -134,7 +307,7 @@ export default function CustomVideoPlayer({
       const timer = setTimeout(() => handleMouseMove(), 0)
       return () => clearTimeout(timer)
     }
-  }, [isPlaying, isFullscreen, handleMouseMove])
+  }, [isPlaying, isFullscreen, isCaptionMenuOpen, handleMouseMove])
 
   // Cleanup timeout on unmount
   useEffect(() => {
@@ -161,7 +334,9 @@ export default function CustomVideoPlayer({
     if (!mediaRef.current) return
     const nextTime = Math.max(0, mediaRef.current.currentTime - 5)
     mediaRef.current.currentTime = nextTime
+    audioTimeRef.current = nextTime * 1000
     setHasStarted(true)
+    setHasEnded(false)
     if (useSceneFrameMode) {
       lastFrameIndexRef.current = getActiveSceneFrameIndex(normalizedFrames, nextTime)
       setCurrentTime(nextTime)
@@ -175,7 +350,9 @@ export default function CustomVideoPlayer({
       mediaRef.current.currentTime + 5
     )
     mediaRef.current.currentTime = nextTime
+    audioTimeRef.current = nextTime * 1000
     setHasStarted(true)
+    setHasEnded(false)
     if (useSceneFrameMode) {
       lastFrameIndexRef.current = getActiveSceneFrameIndex(normalizedFrames, nextTime)
       setCurrentTime(nextTime)
@@ -186,7 +363,9 @@ export default function CustomVideoPlayer({
     const t = Number(e.target.value)
     if (!mediaRef.current || !Number.isFinite(t)) return
     mediaRef.current.currentTime = t
+    audioTimeRef.current = t * 1000
     setHasStarted(true)
+    setHasEnded(false)
     if (useSceneFrameMode) {
       lastFrameIndexRef.current = getActiveSceneFrameIndex(normalizedFrames, t)
     }
@@ -206,6 +385,13 @@ export default function CustomVideoPlayer({
         e.target?.isContentEditable
 
       if (isInput) return
+      if (isCaptionMenuOpen && (e.code === 'Space' || e.code === 'ArrowLeft' || e.code === 'ArrowRight')) return
+      if (
+        captionControlRef.current?.contains(activeEl)
+        && (e.code === 'Space' || e.code === 'ArrowLeft' || e.code === 'ArrowRight')
+      ) {
+        return
+      }
 
       if (e.code === 'Space') {
         e.preventDefault()
@@ -226,11 +412,11 @@ export default function CustomVideoPlayer({
     }
     window.addEventListener('keydown', handleKeyDown)
     return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [togglePlay, handleSkipBack, handleSkipForward, toggleFullscreen])
+  }, [togglePlay, handleSkipBack, handleSkipForward, toggleFullscreen, isCaptionMenuOpen])
 
   // Determine whether controls overlay should be visible
-  const controlsVisible = !isFullscreen || showControls
-  const cursorStyle = (isFullscreen && !showControls) ? 'none' : 'default'
+  const controlsVisible = !isFullscreen || showControls || isCaptionMenuOpen
+  const cursorStyle = (isFullscreen && !showControls && !isCaptionMenuOpen) ? 'none' : 'default'
 
   return (
     <div
@@ -241,24 +427,40 @@ export default function CustomVideoPlayer({
       style={{ cursor: cursorStyle }}
     >
       {/* ── Media Element (full-res scene frames + audio, or video fallback) ── */}
-      <div className={`custom-video-player__stage${isFullscreen ? ' is-fullscreen' : ''}`} data-aspect-ratio={effectiveAspectRatio}>
+      <div
+        className={`custom-video-player__stage${isFullscreen ? ' is-fullscreen' : ''}`}
+        data-aspect-ratio={effectiveAspectRatio}
+        ref={stageRef}
+      >
         {useSceneFrameMode ? (
           <>
             <audio
               onEnded={() => {
                 setIsPlaying(false)
+                setHasEnded(true)
                 setCurrentTime(0)
+                audioTimeRef.current = 0
                 lastFrameIndexRef.current = 0
+                clearStagePunch()
               }}
               onLoadedMetadata={(e) => {
                 setDuration(e.currentTarget.duration)
                 setCurrentTime(0)
+                audioTimeRef.current = 0
+                setHasEnded(false)
                 lastFrameIndexRef.current = 0
               }}
               onPause={() => { setIsPlaying(false); onPause?.() }}
-              onPlay={() => { setHasStarted(true); setIsPlaying(true); onPlay?.() }}
+              onPlay={(e) => {
+                audioTimeRef.current = (e.currentTarget.currentTime || 0) * 1000
+                setHasStarted(true)
+                setHasEnded(false)
+                setIsPlaying(true)
+                onPlay?.()
+              }}
               onTimeUpdate={(e) => {
                 const nextTime = e.currentTarget.currentTime
+                audioTimeRef.current = nextTime * 1000
                 lastFrameIndexRef.current = getActiveSceneFrameIndex(normalizedFrames, nextTime)
                 setCurrentTime(nextTime)
               }}
@@ -267,7 +469,7 @@ export default function CustomVideoPlayer({
               src={audioSrc}
             />
             <div
-              className="custom-video-player__frame-stage"
+              className={`custom-video-player__frame-stage${isKineticActive ? ' is-kinetic-active' : ''}`}
               data-testid="scene-frame-stage"
               onClick={togglePlay}
             >
@@ -301,21 +503,39 @@ export default function CustomVideoPlayer({
           </>
         ) : (
           <video
-            className={`custom-video-player__video${isFullscreen ? ' is-fullscreen' : ''}`}
+            className={`custom-video-player__video${isFullscreen ? ' is-fullscreen' : ''}${isKineticActive ? ' is-kinetic-active' : ''}`}
             data-aspect-ratio={effectiveAspectRatio}
             onClick={togglePlay}
-            onEnded={() => { setIsPlaying(false); setCurrentTime(0) }}
+            onEnded={() => {
+              setIsPlaying(false)
+              setHasEnded(true)
+              setCurrentTime(0)
+              audioTimeRef.current = 0
+              clearStagePunch()
+            }}
             onLoadedMetadata={(e) => {
               setDuration(e.currentTarget.duration)
               setCurrentTime(0)
+              audioTimeRef.current = 0
+              setHasEnded(false)
               const { videoWidth, videoHeight } = e.currentTarget
               if (videoWidth > 0 && videoHeight > 0) {
                 setDetectedAspectRatio(resolveSceneFrameAspectRatio(null, videoWidth, videoHeight))
               }
             }}
             onPause={() => { setIsPlaying(false); onPause?.() }}
-            onPlay={() => { setHasStarted(true); setIsPlaying(true); onPlay?.() }}
-            onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
+            onPlay={(e) => {
+              audioTimeRef.current = (e.currentTarget.currentTime || 0) * 1000
+              setHasStarted(true)
+              setHasEnded(false)
+              setIsPlaying(true)
+              onPlay?.()
+            }}
+            onTimeUpdate={(e) => {
+              const nextTime = e.currentTarget.currentTime
+              audioTimeRef.current = nextTime * 1000
+              setCurrentTime(nextTime)
+            }}
             playsInline
             poster={poster}
             ref={mediaRef}
@@ -323,8 +543,23 @@ export default function CustomVideoPlayer({
           />
         )}
 
+        {/* ── Kinetic Lyrics VFX Stage ── */}
+        {isKineticActive && (
+          <RhythmKineticStage
+            anchorMode="player"
+            audioTimeRef={audioTimeRef}
+            beatHitPulseRef={beatHitPulseRef}
+            fxMode="full"
+            isReducedMotion={isReducedMotion}
+            onCameraPunch={handleCameraPunch}
+            pausedTimeMs={currentTime * 1000}
+            phase={kineticPhase}
+            script={kineticScript}
+          />
+        )}
+
         {/* ── Caption Overlay ── */}
-        {showCaptions && activeCaptionText && (
+        {showCaptions && effectiveCaptionStyle === 'classic' && activeCaptionText && (
           <div
             className={`custom-video-player__captions${isFullscreen && controlsVisible ? ' is-fullscreen-controls' : ''}`}
             style={{ opacity: controlsVisible || !isFullscreen ? 1 : 0.9 }}
@@ -393,18 +628,81 @@ export default function CustomVideoPlayer({
           <SkipForward size={18} />
         </button>
 
-        {/* CC Toggle (only if we have caption data) */}
-        {hasCaptions && (
-          <button
-            aria-label={showCaptions ? 'Hide Captions' : 'Show Captions'}
-            aria-pressed={showCaptions}
-            className={`custom-video-player__btn${showCaptions ? '' : ' is-captions-off'}`}
-            onClick={() => setShowCaptions(prev => !prev)}
-            title={showCaptions ? 'Hide Captions' : 'Show Captions'}
-            type="button"
-          >
-            <Subtitles size={18} />
-          </button>
+        {/* CC Split Toggle & Caption Style Menu */}
+        {hasAnyCaptions && (
+          <div className="custom-video-player__caption-control" ref={captionControlRef}>
+            <div className={`custom-video-player__caption-group${isKineticActive ? ' is-kinetic' : ''}`}>
+              <button
+                aria-label={showCaptions ? 'Hide Captions' : 'Show Captions'}
+                aria-pressed={showCaptions}
+                className={`custom-video-player__btn custom-video-player__caption-toggle${showCaptions ? '' : ' is-captions-off'}`}
+                onClick={() => setShowCaptions(prev => !prev)}
+                title={showCaptions ? 'Hide Captions' : 'Show Captions'}
+                type="button"
+              >
+                <Subtitles size={18} />
+              </button>
+              {hasCaptions && hasKineticLyrics && (
+                <button
+                  aria-controls={captionMenuId}
+                  aria-expanded={isCaptionMenuOpen}
+                  aria-haspopup="menu"
+                  aria-label="Caption style"
+                  className={`custom-video-player__caption-chevron${isCaptionMenuOpen ? ' is-open' : ''}`}
+                  onClick={() => setIsCaptionMenuOpen(prev => !prev)}
+                  onKeyDown={handleCaptionTriggerKeyDown}
+                  ref={captionTriggerRef}
+                  title="Caption style"
+                  type="button"
+                >
+                  <ChevronUp aria-hidden="true" size={14} />
+                </button>
+              )}
+            </div>
+            {hasCaptions && hasKineticLyrics && isCaptionMenuOpen && (
+              <div
+                aria-label="Caption style"
+                className="custom-video-player__caption-menu"
+                id={captionMenuId}
+                onKeyDown={handleCaptionMenuKeyDown}
+                ref={captionMenuRef}
+                role="menu"
+              >
+                <div aria-label="Caption style options" role="group">
+                  <button
+                    aria-checked={captionStyle === 'classic'}
+                    className={`custom-video-player__caption-option${captionStyle === 'classic' ? ' is-selected' : ''}`}
+                    onClick={() => selectCaptionStyle('classic')}
+                    role="menuitemradio"
+                    type="button"
+                  >
+                    <span aria-hidden="true" className="custom-video-player__caption-check">
+                      {captionStyle === 'classic' ? <Check size={15} /> : null}
+                    </span>
+                    <span className="custom-video-player__caption-option-copy">
+                      <span className="custom-video-player__caption-option-title">Classic</span>
+                      <span className="custom-video-player__caption-option-desc">Standard bottom subtitles</span>
+                    </span>
+                  </button>
+                  <button
+                    aria-checked={captionStyle === 'kinetic'}
+                    className={`custom-video-player__caption-option${captionStyle === 'kinetic' ? ' is-selected' : ''}`}
+                    onClick={() => selectCaptionStyle('kinetic')}
+                    role="menuitemradio"
+                    type="button"
+                  >
+                    <span aria-hidden="true" className="custom-video-player__caption-check">
+                      {captionStyle === 'kinetic' ? <Check size={15} /> : null}
+                    </span>
+                    <span className="custom-video-player__caption-option-copy">
+                      <span className="custom-video-player__caption-option-title">Kinetic FX</span>
+                      <span className="custom-video-player__caption-option-desc">Rhythm-style animated lyrics</span>
+                    </span>
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
         )}
 
         {/* Time */}

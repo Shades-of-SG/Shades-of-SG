@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { findActiveCueState } from '../../utils/kineticLyricsResolver'
 import KineticLyricStage from './KineticLyricStage'
 import KineticVfxCanvas from './KineticVfxCanvas'
@@ -7,18 +7,26 @@ import './kineticLyrics.css'
 const EMPTY_STATE = { cueIndex: -1, wordIndex: -1, cue: null, visibleWords: [], activeWord: null }
 
 export default function RhythmKineticStage({
+  anchorMode = null,
   audioTimeRef,
   beatHitPulseRef,
   fxMode = 'full',
   isHoloboxPortrait = false,
   isReducedMotion = false,
   onCameraPunch,
+  pausedTimeMs = null,
   phase = 'ready',
   script,
 }) {
+  const resolvedAnchor = anchorMode || (isHoloboxPortrait ? 'holobox' : 'desktop')
   const [activeState, setActiveState] = useState(EMPTY_STATE)
   const [isInverted, setIsInverted] = useState(false)
   const lastIndicesRef = useRef({ cueIndex: -1, wordIndex: -1 })
+
+  const pausedState = useMemo(() => {
+    if (fxMode === 'off' || phase !== 'paused' || !Number.isFinite(pausedTimeMs)) return null
+    return findActiveCueState(script?.cues, pausedTimeMs)
+  }, [fxMode, pausedTimeMs, phase, script])
 
   useEffect(() => {
     if (fxMode === 'off' || phase !== 'playing') {
@@ -53,15 +61,21 @@ export default function RhythmKineticStage({
 
   if (fxMode === 'off') return null
 
-  const visibleState = phase === 'ready' || phase === 'finished' ? EMPTY_STATE : activeState
+  const visibleState = phase === 'ready' || phase === 'finished'
+    ? EMPTY_STATE
+    : phase === 'paused' && pausedState
+      ? pausedState
+      : activeState
 
   return (
     <div
       aria-hidden="true"
       className="rhythm-kinetic-stage"
+      data-anchor={resolvedAnchor}
       data-testid="rhythm-kinetic-stage"
     >
       <KineticVfxCanvas
+        anchorMode={resolvedAnchor}
         audioTimeRef={audioTimeRef}
         beatHitPulseRef={beatHitPulseRef}
         fxMode={fxMode}
@@ -74,6 +88,7 @@ export default function RhythmKineticStage({
       />
       <KineticLyricStage
         activeState={visibleState}
+        anchorMode={resolvedAnchor}
         fxMode={fxMode}
         isHoloboxPortrait={isHoloboxPortrait}
         isInverted={fxMode === 'full' && isInverted}

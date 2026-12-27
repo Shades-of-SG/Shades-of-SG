@@ -162,4 +162,57 @@ describe('RhythmKineticStage', () => {
     expect(container.querySelector('[data-testid="rhythm-kinetic-stage"]')).toBeInTheDocument()
     expect(container.querySelector('.rhythm-kinetic-lyrics')).toHaveAttribute('data-mode', 'idle')
   })
+
+  it('supports player anchor mode and displays the active cue immediately when paused', () => {
+    const { container } = render(
+      <RhythmKineticStage
+        anchorMode="player"
+        audioTimeRef={{ current: 3800 }}
+        beatHitPulseRef={{ current: 0 }}
+        fxMode="full"
+        pausedTimeMs={3800}
+        phase="paused"
+        script={sampleScript}
+      />,
+    )
+
+    expect(container.querySelector('[data-testid="rhythm-kinetic-stage"]')).toHaveAttribute('data-anchor', 'player')
+    const lyrics = container.querySelector('.rhythm-kinetic-lyrics')
+    expect(lyrics).toHaveAttribute('data-anchor', 'player')
+    expect(lyrics).toHaveAttribute('data-mode', 'hero_3d')
+    expect(lyrics.textContent).toContain('RELENTLESSLY')
+  })
+
+  it('skips past VFX events when mounted mid-song and resets cleanly on seek', () => {
+    const audioTimeRef = { current: 6500 }
+    const onCameraPunch = vi.fn()
+    render(
+      <RhythmKineticStage
+        anchorMode="player"
+        audioTimeRef={audioTimeRef}
+        beatHitPulseRef={{ current: 0 }}
+        fxMode="full"
+        onCameraPunch={onCameraPunch}
+        phase="playing"
+        script={sampleScript}
+      />,
+    )
+
+    flushFrame()
+    expect(onCameraPunch).not.toHaveBeenCalled()
+
+    // Seek backward before the 6000ms cue, then play across it
+    audioTimeRef.current = 5800
+    flushFrame()
+    expect(onCameraPunch).not.toHaveBeenCalled()
+
+    audioTimeRef.current = 6050
+    flushFrame()
+    expect(onCameraPunch).toHaveBeenCalledTimes(1)
+
+    // Scrub forward well past another event without crashing or re-triggering
+    audioTimeRef.current = 7200
+    flushFrame()
+    expect(onCameraPunch).toHaveBeenCalledTimes(1)
+  })
 })

@@ -207,6 +207,7 @@ export default function SongExperience() {
               aspectRatio={song.videoAspectRatio || null}
               audioSrc={song.audioUrl || ''}
               key={song.id}
+              kineticLyrics={song.rhythmKineticLyrics || song.rhythm_kinetic_lyrics || null}
               onPause={() => setIsPlaying(false)}
               onPlay={() => {
                 setIsPlaying(true)
@@ -215,6 +216,8 @@ export default function SongExperience() {
               }}
               poster={song.coverImageUrl}
               sceneFrames={song.sceneFrames}
+              songDurationSecs={song.durationSecs || null}
+              songTitle={song.title || ''}
               src={song.videoUrl || song.audioUrl}
               transcriptionSegments={song.transcriptionSegments}
             />
