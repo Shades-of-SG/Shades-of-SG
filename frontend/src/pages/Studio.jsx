@@ -435,6 +435,12 @@ export default function Studio() {
       let transcriptionSongId = songId
       let payload
 
+      const trimmedLyrics = lyrics.trim()
+      const isPlaceholderLyrics = !trimmedLyrics
+        || /^\[[^\]]+\]$/.test(trimmedLyrics)
+        || /^instrumental\s*\/\s*ai\s+transcribed$/i.test(trimmedLyrics)
+      const shouldSendReferenceLyrics = !isPlaceholderLyrics && !transcriptionSegments?.length
+
       if (selectedMediaFile) {
         payload = {
           fileName: selectedMediaFile.name,
@@ -442,6 +448,7 @@ export default function Studio() {
           mediaBase64:
             await readFileAsBase64(selectedMediaFile),
           mimeType: mimeType(selectedMediaFile),
+          ...(shouldSendReferenceLyrics ? { referenceLyrics: trimmedLyrics } : {}),
           ...(transcriptionSongId ? { songId: transcriptionSongId } : {}),
         }
       } else {
@@ -482,6 +489,7 @@ export default function Studio() {
         payload = {
           includeSectionRecommendations: true,
           songId: transcriptionSongId,
+          ...(shouldSendReferenceLyrics ? { referenceLyrics: trimmedLyrics } : {}),
         }
       }
 

@@ -424,7 +424,8 @@ const runGenerationPipeline = async (jobId) => {
             fileName: extractedInfo.fileName,
             maxDurationSecs: Number(song.durationSecs) || Number(uploaded?.duration) || (audioEnergyProfile?.durationSecs > 0 ? audioEnergyProfile.durationSecs : null),
             mediaBuffer,
-            mimeType: extractedInfo.mimeType
+            mimeType: extractedInfo.mimeType,
+            referenceLyrics: hasRealLyrics ? existingLyrics : null,
           })
           transcriptionSegments = transcription.segments || []
           extractedLyrics = transcriptionSegments.map(s => s.text || s.lyrics).filter(Boolean).join('\n')
@@ -445,7 +446,11 @@ const runGenerationPipeline = async (jobId) => {
                 lyrics: extractedLyrics,
               })
             }
-            console.log(`[Phase 1: Initialization] Saved ${transcriptionSegments.length} segments via Whisper API.`)
+            if (transcription.alignment) {
+              console.log(`[Phase 1: Initialization] Saved ${transcriptionSegments.length} aligned reference-lyric segments (${transcription.alignment.matchedRefWords}/${transcription.alignment.totalRefWords} words matched, mode=${transcription.alignment.mode}).`)
+            } else {
+              console.log(`[Phase 1: Initialization] Saved ${transcriptionSegments.length} segments via Whisper API.`)
+            }
           }
         } catch (whisperErr) {
           console.warn(`[Phase 1 Warning] Whisper transcription warning: ${whisperErr.message}.`)
@@ -476,7 +481,10 @@ const runGenerationPipeline = async (jobId) => {
             && (detectedLanguageResult.languages.length > 0 || detectedLanguageResult.otherLanguages.length > 0)
           await song.update({
             transcriptionSegments,
-            ...(extractedLyrics ? { lyrics: extractedLyrics, rawLyrics: song.rawLyrics || extractedLyrics } : {}),
+            ...(extractedLyrics ? {
+              lyrics: extractedLyrics,
+              rawLyrics: hasRealLyrics ? existingLyrics : extractedLyrics,
+            } : {}),
             ...(shouldSetLanguage ? {
               languages: detectedLanguageResult.languages,
               otherLanguages: detectedLanguageResult.otherLanguages,

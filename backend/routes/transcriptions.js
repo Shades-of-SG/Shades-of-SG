@@ -92,7 +92,7 @@ async function addSectionRecommendations(result, song = null, languageUpdates = 
 
 router.post('/lyrics', requireCreator, async (req, res, next) => {
     try {
-        const { fileName, includeSectionRecommendations, mediaBase64, mimeType, songId, youtubeUrl } = req.body;
+        const { fileName, includeSectionRecommendations, mediaBase64, mimeType, referenceLyrics, songId, youtubeUrl } = req.body;
         let ownedSong = null;
         if (songId) {
             if (!isUuid(songId)) return res.status(400).json({ message: 'Song ID must be a valid UUID.' });
@@ -127,6 +127,7 @@ router.post('/lyrics', requireCreator, async (req, res, next) => {
                     maxDurationSecs: ownedSong?.durationSecs || null,
                     mediaBuffer,
                     mimeType: extractedAudio.mimeType,
+                    ...(referenceLyrics ? { referenceLyrics } : {}),
                 });
 
                 return res.json({
@@ -159,11 +160,17 @@ router.post('/lyrics', requireCreator, async (req, res, next) => {
                 maxDurationSecs: ownedSong?.durationSecs || null,
                 mediaBuffer,
                 mimeType: mediaResponse.headers.get('content-type')?.split(';')[0] || 'video/mp4',
+                ...(referenceLyrics ? { referenceLyrics } : {}),
             });
             return res.json({ ...await finalize(result), source: 'saved-media' });
         }
 
-        const result = await transcribeMedia({ fileName, mediaBase64, mimeType });
+        const result = await transcribeMedia({
+            fileName,
+            mediaBase64,
+            mimeType,
+            ...(referenceLyrics ? { referenceLyrics } : {}),
+        });
         return res.json(await finalize(result));
     } catch (error) {
         return next(error);

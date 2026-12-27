@@ -739,4 +739,96 @@ describe('transcription service', () => {
         expect(normalizeLyricLineText('aku selalu cinta Di dalam hati')).toBe('Aku selalu cinta di dalam hati');
         expect(normalizeLyricBlockWords(['a', 'singapore', 'MRT', 'Train'])).toEqual(['A', 'Singapore', 'MRT', 'train']);
     });
+
+    test('aligns referenceLyrics onto Whisper word timings without passing prompt and preserves short lines like Yeah', async () => {
+        mockSuccessfulTranscription({
+            duration: 20,
+            language: 'english',
+            text: "because tomorrows hear today yeah take the world",
+            words: [
+                { word: 'because', start: 1.0, end: 1.4 },
+                { word: 'tomorrows', start: 1.42, end: 2.0 },
+                { word: 'hear', start: 2.02, end: 2.4 },
+                { word: 'today', start: 2.42, end: 3.1 },
+                { word: 'yeah', start: 10.0, end: 10.3 },
+                { word: 'take', start: 15.0, end: 15.4 },
+                { word: 'the', start: 15.42, end: 15.6 },
+                { word: 'world', start: 15.62, end: 16.2 },
+            ],
+            segments: [{ start: 1.0, end: 16.2, text: 'because tomorrows hear today yeah take the world' }],
+        });
+
+        const result = await transcribeMediaBuffer({
+            fileName: 'ndp.mp3',
+            mediaBuffer: Buffer.from('test audio'),
+            mimeType: 'audio/mpeg',
+            maxDurationSecs: 20,
+            referenceLyrics: "[Chorus]\n'Cause tomorrow's here today\nYeah\nTake the world",
+        });
+
+        const request = mockWhisperCreate.mock.calls[0][0];
+        expect(request.prompt).toBeUndefined();
+        expect(result.alignment).toMatchObject({
+            totalRefWords: 8,
+            matchedRefWords: 8,
+            matchRatio: 1,
+            mode: 'dp',
+        });
+        expect(result.segments).toEqual([
+            {
+                start: 1.0,
+                end: 3.1,
+                text: "'Cause tomorrow's here today",
+                words: [
+                    { word: "'Cause", start: 1.0, end: 1.4 },
+                    { word: "tomorrow's", start: 1.42, end: 2.0 },
+                    { word: 'here', start: 2.02, end: 2.4 },
+                    { word: 'today', start: 2.42, end: 3.1 },
+                ],
+            },
+            {
+                start: 10.0,
+                end: 10.3,
+                text: 'Yeah',
+                words: [{ word: 'Yeah', start: 10.0, end: 10.3 }],
+            },
+            {
+                start: 15.0,
+                end: 16.2,
+                text: 'Take the world',
+                words: [
+                    { word: 'Take', start: 15.0, end: 15.4 },
+                    { word: 'the', start: 15.42, end: 15.6 },
+                    { word: 'world', start: 15.62, end: 16.2 },
+                ],
+            },
+        ]);
+        expect(result.lyrics).toBe("'Cause tomorrow's here today\nYeah\nTake the world");
+    });
+
+    test('falls back to standard Whisper transcription when referenceLyrics is placeholder text', async () => {
+        mockSuccessfulTranscription({
+            duration: 5,
+            language: 'english',
+            text: 'Whisper heard this line',
+            words: [
+                { word: 'Whisper', start: 0.2, end: 0.7 },
+                { word: 'heard', start: 0.72, end: 1.1 },
+                { word: 'this', start: 1.12, end: 1.4 },
+                { word: 'line', start: 1.42, end: 1.9 },
+            ],
+            segments: [],
+        });
+
+        const result = await transcribeMediaBuffer({
+            fileName: 'song.mp3',
+            mediaBuffer: Buffer.from('test audio'),
+            mimeType: 'audio/mpeg',
+            maxDurationSecs: 5,
+            referenceLyrics: 'Instrumental / AI Transcribed',
+        });
+
+        expect(result.alignment).toBeUndefined();
+        expect(result.lyrics).toBe('Whisper heard this line');
+    });
 });

@@ -1,6 +1,7 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { Music2, Square, Trash2 } from 'lucide-react'
+import { FileText, Music2, Square, Trash2, X } from 'lucide-react'
+import './CreatorGenerationJobsLyrics.css'
 import CreatorPageShell from '../components/CreatorPageShell'
 import SectionCard from '../components/SectionCard'
 import EmptyState from '../components/EmptyState'
@@ -14,6 +15,7 @@ const jobFilters = ['All', 'Processing', 'Completed', 'Failed']
 const activeStatuses = new Set(['QUEUED', 'PROCESSING'])
 const MAX_TITLE_LENGTH = 120
 const MAX_ARTIST_LENGTH = 120
+const MAX_REFERENCE_LYRICS_LENGTH = 15000
 const VISUAL_STYLE_OPTIONS = [
   { value: 'auto', label: 'Auto (AI Picks)', theme: 'Auto', hint: 'AI picks the best art direction and visual theme from the lyrics.' },
   { value: 'anime', label: 'Anime', theme: 'Anime', hint: 'Crisp theatrical anime frames with luminous skies and strong silhouettes.' },
@@ -65,6 +67,9 @@ export default function CreatorGenerationJobs() {
 
   // Track Details
   const [formData, setFormData] = useState({ title: '', artist: '' })
+  const [referenceLyrics, setReferenceLyrics] = useState('')
+  const [lyricsFileName, setLyricsFileName] = useState('')
+  const lyricsFileInputRef = useRef(null)
 
   const authHeader = token ? { Authorization: `Bearer ${token}` } : {}
 
@@ -135,6 +140,19 @@ export default function CreatorGenerationJobs() {
     }
   }
 
+  const handleLyricsFileChange = async (e) => {
+    const file = e.target.files?.[0]
+    e.target.value = ''
+    if (!file) return
+    try {
+      const text = await file.text()
+      setReferenceLyrics(String(text || '').slice(0, MAX_REFERENCE_LYRICS_LENGTH))
+      setLyricsFileName(file.name)
+    } catch {
+      alert('Unable to read the selected lyrics file.')
+    }
+  }
+
   // --- SUBMIT & GENERATE ---
   const handleStartGeneration = async (e) => {
     e.preventDefault()
@@ -145,12 +163,13 @@ export default function CreatorGenerationJobs() {
     setIsStartingJob(true)
     try {
       const selectedStyle = VISUAL_STYLE_OPTIONS.find((opt) => opt.value === visualStyle) || VISUAL_STYLE_OPTIONS[0]
+      const effectiveLyrics = referenceLyrics.trim() || 'Instrumental / AI Transcribed'
       let songData
       if (mediaSource === 'upload' && audioFile) {
         const formDataObj = new FormData()
         formDataObj.append('title', formData.title)
         formDataObj.append('artist', formData.artist || 'Unknown Artist')
-        formDataObj.append('lyrics', 'Instrumental / AI Transcribed')
+        formDataObj.append('lyrics', effectiveLyrics)
         formDataObj.append('theme', selectedStyle.theme)
         formDataObj.append('description', 'AI Generated')
         formDataObj.append('videoAspectRatio', videoAspectRatio)
@@ -174,7 +193,7 @@ export default function CreatorGenerationJobs() {
           body: JSON.stringify({
             title: formData.title,
             artist: formData.artist || 'Unknown Artist',
-            lyrics: 'Instrumental / AI Transcribed',
+            lyrics: effectiveLyrics,
             theme: selectedStyle.theme,
             description: 'AI Generated',
             videoAspectRatio,
@@ -204,6 +223,8 @@ export default function CreatorGenerationJobs() {
 
       setIsCreating(false)
       setFormData({ title: '', artist: '' })
+      setReferenceLyrics('')
+      setLyricsFileName('')
       setYoutubeLink('')
       setAudioFile(null)
       setVisualStyle('auto')
@@ -386,7 +407,71 @@ export default function CreatorGenerationJobs() {
               </label>
             </div>
 
-            {/* 4. Visual Style Chips */}
+            {/* 4. Optional Reference Lyrics */}
+            <div className="studio-field">
+              <div className="cgj-lyrics-header">
+                <label htmlFor="cgj-reference-lyrics">
+                  <span>Reference Lyrics (Optional)</span>
+                </label>
+                <div className="cgj-lyrics-actions">
+                  {lyricsFileName && (
+                    <span className="cgj-lyrics-file-pill" title={lyricsFileName}>
+                      <FileText aria-hidden="true" size={13} />
+                      {lyricsFileName}
+                    </span>
+                  )}
+                  <input
+                    accept=".txt,.lrc,text/plain"
+                    aria-label="Attach lyrics file"
+                    className="sr-only"
+                    onChange={handleLyricsFileChange}
+                    ref={lyricsFileInputRef}
+                    type="file"
+                  />
+                  <button
+                    className="cgj-lyrics-action-btn"
+                    onClick={() => lyricsFileInputRef.current?.click()}
+                    type="button"
+                  >
+                    <FileText aria-hidden="true" size={14} />
+                    Attach .txt / .lrc
+                  </button>
+                  {referenceLyrics && (
+                    <button
+                      className="cgj-lyrics-action-btn"
+                      onClick={() => {
+                        setReferenceLyrics('')
+                        setLyricsFileName('')
+                      }}
+                      type="button"
+                    >
+                      <X aria-hidden="true" size={14} />
+                      Clear
+                    </button>
+                  )}
+                </div>
+              </div>
+              <textarea
+                aria-label="Reference Lyrics"
+                className="cgj-lyrics-textarea"
+                id="cgj-reference-lyrics"
+                maxLength={MAX_REFERENCE_LYRICS_LENGTH}
+                onChange={(e) => setReferenceLyrics(e.target.value)}
+                placeholder="Optional: paste official lyrics (or attach a .txt / .lrc file) so Whisper locks onto exact wording while syncing vocal timestamps..."
+                rows={6}
+                value={referenceLyrics}
+              />
+              <div className="cgj-lyrics-meta">
+                <p className="cgj-field-hint">
+                  Optional. Whisper still detects exact vocal timestamps from the audio, and your lyrics are aligned directly onto those timings.
+                </p>
+                <small className="cgj-lyrics-counter">
+                  {referenceLyrics.length} / {MAX_REFERENCE_LYRICS_LENGTH}
+                </small>
+              </div>
+            </div>
+
+            {/* 5. Visual Style Chips */}
             <div className="studio-field">
               <span>Visual Style</span>
               <div className="cgj-source-row" role="radiogroup" aria-label="Visual Style">
@@ -464,14 +549,16 @@ export default function CreatorGenerationJobs() {
               </p>
             </div>
 
-            {/* 7. Generation Trigger */}
+            {/* 8. Generation Trigger */}
             <button
               className="studio-button studio-button--primary cgj-submit-btn"
               disabled={isStartingJob}
               onClick={handleStartGeneration}
               type="button"
             >
-              {isStartingJob ? 'Initializing Track & Lyrics...' : 'Initialize Track & Extract Lyrics'}
+              {isStartingJob
+                ? (referenceLyrics.trim() ? 'Initializing Track & Syncing Lyrics...' : 'Initializing Track & Lyrics...')
+                : (referenceLyrics.trim() ? 'Initialize Track & Sync Lyrics' : 'Initialize Track & Extract Lyrics')}
             </button>
           </div>
         </section>

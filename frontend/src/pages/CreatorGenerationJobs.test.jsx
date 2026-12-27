@@ -57,6 +57,7 @@ describe('CreatorGenerationJobs', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Initialize Track & Extract Lyrics' }))
 
     await waitFor(() => expect(createdSongPayload).toMatchObject({
+      lyrics: 'Instrumental / AI Transcribed',
       theme: 'Anime',
       title: 'Starlight Test',
       videoAspectRatio: '9:16',
@@ -67,6 +68,79 @@ describe('CreatorGenerationJobs', () => {
       visualStyle: 'anime',
       scenePacing: 'line_by_line',
       videoAspectRatio: '9:16',
+    }))
+  })
+
+  it('submits pasted reference lyrics and switches button label', async () => {
+    let createdSongPayload
+    const fetchMock = vi.fn(async (url, options = {}) => {
+      const path = String(url)
+      if (path.endsWith('/songs') && options.method === 'POST') {
+        createdSongPayload = JSON.parse(options.body)
+        return jsonResponse({ data: { id: 'lyrics-song' }, success: true }, 201)
+      }
+      if (path.endsWith('/generation/start') && options.method === 'POST') {
+        return jsonResponse({ data: { id: 'job-lyrics' }, success: true }, 202)
+      }
+      return jsonResponse({ data: [], success: true })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    vi.stubGlobal('alert', vi.fn())
+
+    render(<MemoryRouter><AuthProvider><CreatorGenerationJobs /></AuthProvider></MemoryRouter>)
+    fireEvent.click(await screen.findByRole('button', { name: 'Compile New Video' }))
+    fireEvent.change(screen.getByPlaceholderText('Paste YouTube link here...'), {
+      target: { value: 'https://youtu.be/QcdZA-sp4QI' },
+    })
+    fireEvent.change(screen.getByPlaceholderText('Song Title'), { target: { value: "Tomorrow's Here Today" } })
+    fireEvent.change(screen.getByLabelText('Reference Lyrics'), {
+      target: { value: "Raise your head to the skies\n'Cause tomorrow's here today" },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Initialize Track & Sync Lyrics' }))
+
+    await waitFor(() => expect(createdSongPayload).toMatchObject({
+      lyrics: "Raise your head to the skies\n'Cause tomorrow's here today",
+      title: "Tomorrow's Here Today",
+      youtubeUrl: 'https://youtu.be/QcdZA-sp4QI',
+    }))
+  })
+
+  it('loads attached .txt lyrics file into textarea and submits it', async () => {
+    let createdSongPayload
+    const fetchMock = vi.fn(async (url, options = {}) => {
+      const path = String(url)
+      if (path.endsWith('/songs') && options.method === 'POST') {
+        createdSongPayload = JSON.parse(options.body)
+        return jsonResponse({ data: { id: 'file-lyrics-song' }, success: true }, 201)
+      }
+      if (path.endsWith('/generation/start') && options.method === 'POST') {
+        return jsonResponse({ data: { id: 'job-file-lyrics' }, success: true }, 202)
+      }
+      return jsonResponse({ data: [], success: true })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    vi.stubGlobal('alert', vi.fn())
+
+    render(<MemoryRouter><AuthProvider><CreatorGenerationJobs /></AuthProvider></MemoryRouter>)
+    fireEvent.click(await screen.findByRole('button', { name: 'Compile New Video' }))
+    fireEvent.change(screen.getByPlaceholderText('Paste YouTube link here...'), {
+      target: { value: 'https://youtu.be/QcdZA-sp4QI' },
+    })
+    fireEvent.change(screen.getByPlaceholderText('Song Title'), { target: { value: 'File Lyrics Song' } })
+
+    const lyricsFile = new File(["Line one\nLine two"], 'official.txt', { type: 'text/plain' })
+    Object.defineProperty(lyricsFile, 'text', { value: async () => "Line one\nLine two" })
+    fireEvent.change(screen.getByLabelText('Attach lyrics file'), {
+      target: { files: [lyricsFile] },
+    })
+
+    await waitFor(() => expect(screen.getByLabelText('Reference Lyrics')).toHaveValue("Line one\nLine two"))
+    expect(screen.getByText('official.txt')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Initialize Track & Sync Lyrics' }))
+    await waitFor(() => expect(createdSongPayload).toMatchObject({
+      lyrics: "Line one\nLine two",
+      title: 'File Lyrics Song',
     }))
   })
 

@@ -1,0 +1,73 @@
+.cgj-lyrics-header {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  justify-content: space-between;
+}
+
+.cgj-lyrics-actions {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.cgj-lyrics-file-pill {
+  align-items: center;
+  background: rgba(139, 92, 246, 0.16);
+  border: 1px solid rgba(167, 139, 250, 0.35);
+  border-radius: 999px;
+  color: #ddd6fe;
+  display: inline-flex;
+  font-size: 0.78rem;
+  font-weight: 700;
+  gap: 6px;
+  max-width: 240px;
+  overflow: hidden;
+  padding: 5px 10px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cgj-lyrics-action-btn {
+  align-items: center;
+  background: rgba(15, 23, 42, 0.68);
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  border-radius: 6px;
+  color: #e2e8f0;
+  cursor: pointer;
+  display: inline-flex;
+  font: inherit;
+  font-size: 0.78rem;
+  font-weight: 700;
+  gap: 6px;
+  min-height: 32px;
+  padding: 5px 10px;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+.cgj-lyrics-action-btn:hover {
+  background: rgba(30, 41, 59, 0.85);
+  border-color: rgba(167, 139, 250, 0.45);
+}
+
+.cgj-lyrics-textarea {
+  min-height: 150px;
+  padding-bottom: 14px;
+  resize: vertical;
+}
+
+.cgj-lyrics-meta {
+  align-items: flex-start;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  justify-content: space-between;
+}
+
+.cgj-lyrics-counter {
+  color: #a995d3;
+  font-size: 0.76rem;
+  white-space: nowrap;
+}

@@ -1,6 +1,7 @@
 const { toFile } = require('openai');
 const { getWhisperClient } = require('./whisperClient');
 const { requestOpenAiJson } = require('./openaiJsonService');
+const { alignReferenceLyricsToTimedWords, parseReferenceLyrics } = require('./lyricAlignmentService');
 const { resolveDetectedLanguages } = require('../utils/songLanguages');
 const {
     deriveBlocksFromLyrics,
@@ -55,7 +56,7 @@ function getTranscriptionConfigStatus() {
     };
 }
 
-async function transcribeMedia({ fileName, mediaBase64, mimeType }) {
+async function transcribeMedia({ fileName, mediaBase64, mimeType, referenceLyrics = null }) {
     if (!process.env.OPENAI_API_KEY) {
         const error = new Error('OpenAI transcription is not configured.');
         error.status = 503;
@@ -78,7 +79,7 @@ async function transcribeMedia({ fileName, mediaBase64, mimeType }) {
 
     const mediaBuffer = Buffer.from(mediaBase64, 'base64');
 
-    return transcribeMediaBuffer({ fileName, mediaBuffer, mimeType });
+    return transcribeMediaBuffer({ fileName, mediaBuffer, mimeType, referenceLyrics });
 }
 
 const AI_BLOCK_CHUNK_THRESHOLD = 220;
@@ -656,7 +657,7 @@ function normalizeFallbackSegments(rawSegments, maxDurationSecs = null) {
     return rawSegments.flatMap((seg) => splitLongFallbackSegment(seg, maxDurationSecs));
 }
 
-async function transcribeMediaBuffer({ fileName, mediaBuffer, mimeType, maxDurationSecs = null, refineBlocksWithAi, aiClient }) {
+async function transcribeMediaBuffer({ fileName, mediaBuffer, mimeType, maxDurationSecs = null, referenceLyrics = null, refineBlocksWithAi, aiClient }) {
     const whisper = getWhisperClient();
 
     if (!mediaBuffer || !fileName || !mimeType) {
@@ -713,6 +714,49 @@ async function transcribeMediaBuffer({ fileName, mediaBuffer, mimeType, maxDurat
         ? normalizedWords
         : expandSegmentsToTimedWords(responseBody.segments || [], audioDuration);
     const shouldRefineWithAi = refineBlocksWithAi ?? (process.env.NODE_ENV !== 'test');
+
+    const parsedReference = parseReferenceLyrics(referenceLyrics);
+    if (parsedReference.lines.length > 0 && timedWords.length > 0) {
+        const filteredRawSegments = Array.isArray(responseBody.segments)
+            ? filterWhisperHallucinations(responseBody.segments)
+            : [];
+        let cleanedTimedWords = timedWords;
+        if (normalizedWords.length === 0 && filteredRawSegments.length > 0) {
+            cleanedTimedWords = expandSegmentsToTimedWords(filteredRawSegments, audioDuration);
+        }
+
+        const aligned = await alignReferenceLyricsToTimedWords(referenceLyrics, cleanedTimedWords, {
+            maxDurationSecs: audioDuration,
+            allowAi: shouldRefineWithAi && Boolean(process.env.OPENAI_API_KEY),
+            aiClient,
+        });
+
+        if (aligned.segments.length > 0) {
+            const segments = aligned.segments;
+            const formattedLyrics = segments
+                .map((s) => s.text.trim())
+                .filter(Boolean)
+                .join('\n');
+
+            const detected = resolveDetectedLanguages({
+                whisperLanguage: responseBody.language,
+                lyrics: formattedLyrics || rawLyrics,
+            });
+
+            console.log(`[Whisper] Aligned reference lyrics for ${fileName}: refLines=${segments.length}, matchedWords=${aligned.stats.matchedRefWords}/${aligned.stats.totalRefWords} (${Math.round(aligned.stats.matchRatio * 100)}%), mode=${aligned.stats.mode}, lang=${detected.rawLanguage || 'unknown'}, duration=${audioDuration ?? 'unknown'}`);
+
+            return {
+                lyrics: formattedLyrics,
+                rawLyrics,
+                segments,
+                alignment: aligned.stats,
+                detectedLanguage: detected.rawLanguage,
+                detectedLanguages: detected.languages,
+                detectedOtherLanguages: detected.otherLanguages,
+                model: process.env.OPENAI_TRANSCRIPTION_MODEL || DEFAULT_TRANSCRIPTION_MODEL,
+            };
+        }
+    }
 
     let aiBlocks = null;
     if (shouldRefineWithAi && process.env.OPENAI_API_KEY && timedWords.length > 0) {
