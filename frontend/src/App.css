@@ -6474,7 +6474,7 @@ h1 {
 .secondary-link,
 .inline-link,
 .primary-button,
-.section-card button,
+.section-card button:not([class*='custom-video-player__']),
 .song-card > .song-card__action,
 .control-strip button {
   align-items: center;
@@ -6490,7 +6490,7 @@ h1 {
 
 .primary-link,
 .primary-button,
-.section-card button:first-child,
+.section-card button:first-child:not([class*='custom-video-player__']),
 .song-card > .song-card__action {
   background: #ffffff;
   border: 1px solid #ffffff;
@@ -6499,7 +6499,7 @@ h1 {
 
 .secondary-link,
 .inline-link,
-.section-card button,
+.section-card button:not([class*='custom-video-player__']),
 .control-strip button {
   background: rgba(255, 255, 255, 0.08);
   border: 1px solid var(--line);
@@ -7926,14 +7926,14 @@ textarea {
   text-transform: uppercase;
 }
 
-.creator-page .section-card button,
+.creator-page .section-card button:not([class*='custom-video-player__']),
 .creator-page .song-card a,
 .creator-page .creator-song-actions button {
   border-radius: 8px;
   font-weight: 900;
 }
 
-.creator-page .section-card button:first-child,
+.creator-page .section-card button:first-child:not([class*='custom-video-player__']),
 .creator-page .song-card a {
   background: linear-gradient(135deg, #d8b4fe 0%, #a78bfa 48%, #7c3aed 100%);
   border: 1px solid rgba(216, 180, 254, 0.48);
