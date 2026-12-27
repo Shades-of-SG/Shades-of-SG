@@ -384,7 +384,7 @@ async function generateScenePlan(jobId, songId, options = {}) {
 - Write a 2-3 sentence "visualStyle" bible locking the exact art medium, color palette, lighting, camera/composition feel, and recurring visual motif for the entire video.`
           : `ART DIRECTION & THEME (PRESET: ${style.label}):
 - Set "chosenTheme" to "${style.theme}".
-- Art-direction rubric for gpt-image-2: ${style.promptGuidance}
+- Art-direction rubric for gpt-image-2.6-flare: ${style.promptGuidance}
 - Write a 2-3 sentence "visualStyle" bible tailored specifically to this song while strictly honoring the "${style.label}" style (medium, color palette, lighting, camera/composition feel, recurring visual motif).`
 
         const instrumentalSection = hasInstrumentalItems

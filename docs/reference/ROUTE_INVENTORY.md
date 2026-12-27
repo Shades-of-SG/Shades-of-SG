@@ -99,7 +99,7 @@ All routes require `requireCreator` middleware (active creator JWT).
 | POST | `/api/generation/start` | `startGeneration` | Create a QUEUED generation job for an owned DRAFT/READY song and begin the async pipeline |
 | POST | `/api/generation/retry/:jobId` | `retryGeneration` | Reset a FAILED job to PROCESSING and re-enter the pipeline |
 | POST | `/api/generation/:jobId/export` | `exportVideo` | Re-assemble video (with optional caption burn) and upload to Cloudinary |
-| POST | `/api/generation/frame/:frameId/regenerate` | `regenerateFrame` | Regenerate a single frame image using GPT Image 2 with optional user feedback prompt |
+| POST | `/api/generation/frame/:frameId/regenerate` | `regenerateFrame` | Regenerate a single frame image using GPT Image 2.6 Flare with optional user feedback prompt |
 | POST | `/api/generation/:id/edit-advanced` | `editFrameAdvanced` | Update scene visual prompt and lyrics, regenerate frame, optionally propagate to chorus siblings via normalizeCacheKey matching |
 | POST | `/api/generation/job/:jobId/assistant-command` | `handleAssistantCommand` | Send natural language command to DeepSeek AI Copilot; returns a read-only JSON patch preview |
 | POST | `/api/generation/scene/regenerate-prompt` | `regenerateSingleScenePrompt` | Generate a new visual prompt for given lyrics using DeepSeek/GPT-4o-mini |

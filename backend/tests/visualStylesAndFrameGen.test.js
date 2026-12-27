@@ -207,12 +207,14 @@ describe('frameGenerator quality defaults', () => {
   const originalQuality = process.env.OPENAI_IMAGE_QUALITY
   const originalCompression = process.env.OPENAI_IMAGE_COMPRESSION
   const originalModel = process.env.OPENAI_IMAGE_MODEL
+  const originalFallbackModel = process.env.OPENAI_IMAGE_FALLBACK_MODEL
 
   beforeEach(() => {
     jest.clearAllMocks()
     delete process.env.OPENAI_IMAGE_QUALITY
     delete process.env.OPENAI_IMAGE_COMPRESSION
     delete process.env.OPENAI_IMAGE_MODEL
+    delete process.env.OPENAI_IMAGE_FALLBACK_MODEL
   })
 
   afterAll(() => {
@@ -222,9 +224,11 @@ describe('frameGenerator quality defaults', () => {
     else process.env.OPENAI_IMAGE_COMPRESSION = originalCompression
     if (originalModel === undefined) delete process.env.OPENAI_IMAGE_MODEL
     else process.env.OPENAI_IMAGE_MODEL = originalModel
+    if (originalFallbackModel === undefined) delete process.env.OPENAI_IMAGE_FALLBACK_MODEL
+    else process.env.OPENAI_IMAGE_FALLBACK_MODEL = originalFallbackModel
   })
 
-  it('calls gpt-image-2 with high quality, 1792x1024 size, jpeg format, and compression 95', async () => {
+  it('calls gpt-image-2.6-flare with high quality, 1792x1024 size, jpeg format, and compression 95', async () => {
     mockImagesGenerate.mockResolvedValue({ data: [{ b64_json: 'ZmFrZQ==' }] })
     mockCloudinaryUpload.mockImplementation((_dataUri, _opts, cb) => cb(null, { secure_url: 'https://res.cloudinary.com/demo/image.jpg' }))
 
@@ -232,7 +236,7 @@ describe('frameGenerator quality defaults', () => {
 
     expect(url).toBe('https://res.cloudinary.com/demo/image.jpg')
     expect(mockImagesGenerate).toHaveBeenCalledWith({
-      model: 'gpt-image-2',
+      model: 'gpt-image-2.6-flare',
       prompt: 'Luminous anime sky over ocean horizon',
       size: '1792x1024',
       quality: 'high',
@@ -240,6 +244,32 @@ describe('frameGenerator quality defaults', () => {
       output_compression: 95,
       n: 1,
     })
+  })
+
+  it('falls back to gpt-image-2.5-flare with matching quality, jpeg format, and compression when primary fails', async () => {
+    mockImagesGenerate
+      .mockRejectedValueOnce(new Error('Model unavailable'))
+      .mockResolvedValueOnce({ data: [{ b64_json: 'ZmFrZQ==' }] })
+    mockCloudinaryUpload.mockImplementation((_dataUri, _opts, cb) => cb(null, { secure_url: 'https://res.cloudinary.com/demo/fallback.jpg' }))
+
+    const url = await generateSingleFrame('Luminous anime sky over ocean horizon')
+
+    expect(url).toBe('https://res.cloudinary.com/demo/fallback.jpg')
+    expect(mockImagesGenerate).toHaveBeenCalledTimes(2)
+    expect(mockImagesGenerate).toHaveBeenNthCalledWith(2, {
+      model: 'gpt-image-2.5-flare',
+      prompt: expect.any(String),
+      size: '1792x1024',
+      quality: 'high',
+      output_format: 'jpeg',
+      output_compression: 95,
+      n: 1,
+    })
+    expect(mockCloudinaryUpload).toHaveBeenCalledWith(
+      'data:image/jpeg;base64,ZmFrZQ==',
+      expect.objectContaining({ folder: 'shades-of-sg/frames', resource_type: 'image' }),
+      expect.any(Function),
+    )
   })
 
   it('uses 1024x1024 for 1:1 and 1024x1792 for 9:16 and matches Cloudinary assembly resize', async () => {

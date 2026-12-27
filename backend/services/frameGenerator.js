@@ -1,7 +1,7 @@
 /**
  * backend/services/frameGenerator.js
  * Phase 3 of AI Video Generation Pipeline: Image Generation & Chorus Caching.
- * Orchestrates text-to-image generation for song segments using GPT Image 2 and Cloudinary.
+ * Orchestrates text-to-image generation for song segments using GPT Image 2.6 Flare (primary), GPT Image 2.5 Flare (fallback), and Cloudinary.
  */
 
 const { OpenAI } = require('openai')
@@ -9,6 +9,10 @@ const { GenerationJob, Song, SceneSegment, GeneratedFrame } = require('../models
 const { getAspectRatioConfig } = require('../config/visualStyles')
 const aiStorageService = require('./aiStorageService')
 const cloudinary = require('../config/cloudinary')
+
+const DEFAULT_IMAGE_MODEL = 'gpt-image-2.6-flare'
+const DEFAULT_IMAGE_FALLBACK_MODEL = 'gpt-image-2.5-flare'
+const DEFAULT_IMAGE_QUALITY = 'high'
 
 // Initialize OpenAI client with explicit API key passing
 const openai = new OpenAI({ apiKey: process.env.OPENAI_API_KEY })
@@ -35,7 +39,7 @@ const delay = (ms) => new Promise(resolve => setTimeout(resolve, ms))
 
 /**
  * Generates a single image frame from a visual prompt string.
- * Runs GPT Image 2 first, handles 429 rate limit retries, falls back to GPT Image 2.5 Flare, then a static placeholder.
+ * Runs GPT Image 2.6 Flare first, handles 429 rate limit retries, falls back to GPT Image 2.5 Flare, then a static placeholder.
  * Uploads the result to Cloudinary and returns the final secure URL.
  *
  * @param {string} prompt - The visual prompt (max 4000 chars enforced internally).
@@ -44,9 +48,15 @@ const delay = (ms) => new Promise(resolve => setTimeout(resolve, ms))
 async function generateSingleFrame(prompt, options = {}) {
   const safePrompt = (prompt || 'Cinematic scene').substring(0, 4000)
   const aspectConfig = getAspectRatioConfig(options?.aspectRatio)
+  const primaryModel = process.env.OPENAI_IMAGE_MODEL || DEFAULT_IMAGE_MODEL
+  const imageQuality = process.env.OPENAI_IMAGE_QUALITY || DEFAULT_IMAGE_QUALITY
+  const configuredCompression = Number(process.env.OPENAI_IMAGE_COMPRESSION)
+  const outputCompression = Number.isFinite(configuredCompression) && configuredCompression > 0 && configuredCompression <= 100
+    ? configuredCompression
+    : 95
   let openAiImageUrl
 
-  console.log(`[generateSingleFrame] Calling OpenAI GPT Image 2...`)
+  console.log(`[generateSingleFrame] Calling OpenAI ${primaryModel}...`)
 
   let attempts = 0
   const maxAttempts = 3
@@ -54,20 +64,20 @@ async function generateSingleFrame(prompt, options = {}) {
   while (attempts < maxAttempts) {
     try {
       attempts++
-      console.log(`[OpenAI] Attempting GPT Image 2 (Attempt ${attempts}/${maxAttempts}) with key prefix: ${process.env.OPENAI_API_KEY?.substring(0, 7)}...`)
-      const configuredCompression = Number(process.env.OPENAI_IMAGE_COMPRESSION)
-      const outputCompression = Number.isFinite(configuredCompression) && configuredCompression > 0 && configuredCompression <= 100
-        ? configuredCompression
-        : 95
+      console.log(`[OpenAI] Attempting ${primaryModel} (Attempt ${attempts}/${maxAttempts}) with key prefix: ${process.env.OPENAI_API_KEY?.substring(0, 7)}...`)
       const response = await openai.images.generate({
-        model: process.env.OPENAI_IMAGE_MODEL || 'gpt-image-2',
+        model: primaryModel,
         prompt: safePrompt,
         size: aspectConfig.imageSize,
-        quality: process.env.OPENAI_IMAGE_QUALITY || 'high',
+        quality: imageQuality,
         output_format: 'jpeg',
         output_compression: outputCompression,
         n: 1,
       })
+
+      if (response.usage) {
+        console.log(`[OpenAI] ${primaryModel} usage (in=${response.usage.input_tokens ?? '?'} out=${response.usage.output_tokens ?? '?'})`)
+      }
 
       if (response.data?.[0]?.b64_json) {
         openAiImageUrl = 'data:image/jpeg;base64,' + response.data[0].b64_json
@@ -83,14 +93,14 @@ async function generateSingleFrame(prompt, options = {}) {
 
       if (isRateLimit && attempts < maxAttempts) {
         const backoffMs = attempts * 20000
-        console.warn(`[Rate Limit 429] GPT Image 2 rate limited. Pausing ${backoffMs / 1000}s before retry attempt ${attempts + 1}...`)
+        console.warn(`[Rate Limit 429] ${primaryModel} rate limited. Pausing ${backoffMs / 1000}s before retry attempt ${attempts + 1}...`)
         await delay(backoffMs)
         continue
       }
 
       // Fallback to GPT Image 2.5 Flare on primary non-retriable failure
-      const fallbackModel = process.env.OPENAI_IMAGE_FALLBACK_MODEL || 'gpt-image-2.5-flare'
-      console.warn(`[Fallback] GPT Image 2 failed (${openaiError.message}). Falling back to ${fallbackModel}.`)
+      const fallbackModel = process.env.OPENAI_IMAGE_FALLBACK_MODEL || DEFAULT_IMAGE_FALLBACK_MODEL
+      console.warn(`[Fallback] ${primaryModel} failed (${openaiError.message}). Falling back to ${fallbackModel}.`)
 
       let fallbackPrompt = safePrompt.substring(0, 1000)
       if (openaiError.message?.toLowerCase().includes('safety') || openaiError.message?.toLowerCase().includes('rejected')) {
@@ -103,11 +113,18 @@ async function generateSingleFrame(prompt, options = {}) {
           model: fallbackModel,
           prompt: fallbackPrompt,
           size: aspectConfig.imageSize,
+          quality: imageQuality,
+          output_format: 'jpeg',
+          output_compression: outputCompression,
           n: 1,
         })
 
+        if (fallbackResponse.usage) {
+          console.log(`[OpenAI] ${fallbackModel} usage (in=${fallbackResponse.usage.input_tokens ?? '?'} out=${fallbackResponse.usage.output_tokens ?? '?'})`)
+        }
+
         if (fallbackResponse.data?.[0]?.b64_json) {
-          openAiImageUrl = 'data:image/png;base64,' + fallbackResponse.data[0].b64_json
+          openAiImageUrl = 'data:image/jpeg;base64,' + fallbackResponse.data[0].b64_json
         } else {
           openAiImageUrl = fallbackResponse.data?.[0]?.url || fallbackResponse.data?.[0]?.image_url || fallbackResponse.data?.[0]?.asset_url || fallbackResponse.data?.[0]?.link
           if (!openAiImageUrl && typeof fallbackResponse.data?.[0] === 'string') openAiImageUrl = fallbackResponse.data[0]
@@ -292,6 +309,9 @@ async function generateFrames(jobId, songId) {
 }
 
 module.exports = {
+  DEFAULT_IMAGE_MODEL,
+  DEFAULT_IMAGE_FALLBACK_MODEL,
+  DEFAULT_IMAGE_QUALITY,
   generateFrames,
   generateSingleFrame,
   normalizeCacheKey,
