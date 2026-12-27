@@ -1,7 +1,7 @@
 /**
  * backend/services/frameGenerator.js
  * Phase 3 of AI Video Generation Pipeline: Image Generation & Chorus Caching.
- * Orchestrates text-to-image generation for song segments using GPT Image 2.6 Flare (primary), GPT Image 2.5 Flare (fallback), and Cloudinary.
+ * Orchestrates text-to-image generation for song segments using GPT Image 2.6 Sunburst (primary), GPT Image 2.5 Sunburst (fallback), and Cloudinary.
  */
 
 const { OpenAI } = require('openai')
@@ -10,8 +10,8 @@ const { getAspectRatioConfig } = require('../config/visualStyles')
 const aiStorageService = require('./aiStorageService')
 const cloudinary = require('../config/cloudinary')
 
-const DEFAULT_IMAGE_MODEL = 'gpt-image-2.6-flare'
-const DEFAULT_IMAGE_FALLBACK_MODEL = 'gpt-image-2.5-flare'
+const DEFAULT_IMAGE_MODEL = 'gpt-image-2.6-sunburst'
+const DEFAULT_IMAGE_FALLBACK_MODEL = 'gpt-image-2.5-sunburst'
 const DEFAULT_IMAGE_QUALITY = 'high'
 
 // Initialize OpenAI client with explicit API key passing
@@ -39,7 +39,7 @@ const delay = (ms) => new Promise(resolve => setTimeout(resolve, ms))
 
 /**
  * Generates a single image frame from a visual prompt string.
- * Runs GPT Image 2.6 Flare first, handles 429 rate limit retries, falls back to GPT Image 2.5 Flare, then a static placeholder.
+ * Runs GPT Image 2.6 Sunburst first, handles 429 rate limit retries, falls back to GPT Image 2.5 Sunburst, then a static placeholder.
  * Uploads the result to Cloudinary and returns the final secure URL.
  *
  * @param {string} prompt - The visual prompt (max 4000 chars enforced internally).
@@ -98,7 +98,7 @@ async function generateSingleFrame(prompt, options = {}) {
         continue
       }
 
-      // Fallback to GPT Image 2.5 Flare on primary non-retriable failure
+      // Fallback to GPT Image 2.5 Sunburst on primary non-retriable failure
       const fallbackModel = process.env.OPENAI_IMAGE_FALLBACK_MODEL || DEFAULT_IMAGE_FALLBACK_MODEL
       console.warn(`[Fallback] ${primaryModel} failed (${openaiError.message}). Falling back to ${fallbackModel}.`)
 

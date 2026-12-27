@@ -228,7 +228,7 @@ describe('frameGenerator quality defaults', () => {
     else process.env.OPENAI_IMAGE_FALLBACK_MODEL = originalFallbackModel
   })
 
-  it('calls gpt-image-2.6-flare with high quality, 1792x1024 size, jpeg format, and compression 95', async () => {
+  it('calls gpt-image-2.6-sunburst with high quality, 1792x1024 size, jpeg format, and compression 95', async () => {
     mockImagesGenerate.mockResolvedValue({ data: [{ b64_json: 'ZmFrZQ==' }] })
     mockCloudinaryUpload.mockImplementation((_dataUri, _opts, cb) => cb(null, { secure_url: 'https://res.cloudinary.com/demo/image.jpg' }))
 
@@ -236,7 +236,7 @@ describe('frameGenerator quality defaults', () => {
 
     expect(url).toBe('https://res.cloudinary.com/demo/image.jpg')
     expect(mockImagesGenerate).toHaveBeenCalledWith({
-      model: 'gpt-image-2.6-flare',
+      model: 'gpt-image-2.6-sunburst',
       prompt: 'Luminous anime sky over ocean horizon',
       size: '1792x1024',
       quality: 'high',
@@ -246,7 +246,7 @@ describe('frameGenerator quality defaults', () => {
     })
   })
 
-  it('falls back to gpt-image-2.5-flare with matching quality, jpeg format, and compression when primary fails', async () => {
+  it('falls back to gpt-image-2.5-sunburst with matching quality, jpeg format, and compression when primary fails', async () => {
     mockImagesGenerate
       .mockRejectedValueOnce(new Error('Model unavailable'))
       .mockResolvedValueOnce({ data: [{ b64_json: 'ZmFrZQ==' }] })
@@ -257,7 +257,7 @@ describe('frameGenerator quality defaults', () => {
     expect(url).toBe('https://res.cloudinary.com/demo/fallback.jpg')
     expect(mockImagesGenerate).toHaveBeenCalledTimes(2)
     expect(mockImagesGenerate).toHaveBeenNthCalledWith(2, {
-      model: 'gpt-image-2.5-flare',
+      model: 'gpt-image-2.5-sunburst',
       prompt: expect.any(String),
       size: '1792x1024',
       quality: 'high',

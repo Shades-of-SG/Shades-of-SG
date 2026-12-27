@@ -20,7 +20,7 @@
 ## AI Provider Defaults
 - **OpenAI only (`OPENAI_API_KEY`):**
   - Text/JSON: `gpt-6-luna` primary (`OPENAI_TEXT_MODEL`, default in `backend/services/openaiTextClient.js`) and `gpt-6.1-terra` fallback (`OPENAI_TEXT_FALLBACK_MODEL`), via `backend/services/openaiJsonService.js`, passing `reasoning_effort: 'none'` and `max_completion_tokens`. Do NOT reintroduce DeepSeek or deprecated `gpt-4o-mini` / `gpt-5.4-nano`.
-  - Audio & Image: `whisper-1` for transcription; `gpt-image-2.6-flare` primary and `gpt-image-2.5-flare` fallback (`quality: 'high'`, `1792x1024` for 16:9 / `1024x1024` for 1:1 / `1024x1792` for 9:16) for image generation. Do NOT reintroduce deprecated `gpt-image-2` or unavailable `gpt-image-1-mini`.
+  - Audio & Image: `whisper-1` for transcription; `gpt-image-2.6-sunburst` primary and `gpt-image-2.5-sunburst` fallback (`quality: 'high'`, `1792x1024` for 16:9 / `1024x1024` for 1:1 / `1024x1792` for 9:16) for image generation. Do NOT reintroduce deprecated `gpt-image-2` or unavailable `gpt-image-1-mini`.
 
 ## Local Tooling Gotchas
 - On Windows PowerShell here, `npm.ps1` and `npx.ps1` are blocked by execution policy — use `npm.cmd` and `npx.cmd`.
