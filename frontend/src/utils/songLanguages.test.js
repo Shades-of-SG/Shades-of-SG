@@ -28,6 +28,53 @@ describe('songLanguages utility', () => {
     })
   })
 
+  it('merges mixed K-pop/J-pop English, fixes English-intro mislabels, and preserves Latin-script songs', () => {
+    expect(resolveSongLanguages({
+      language: 'korean',
+      lyrics: '오늘도 나는 너를 생각해 yeah baby tonight we are young',
+    })).toEqual({
+      languages: ['English'],
+      otherLanguages: ['Korean'],
+      source: 'detected',
+    })
+
+    expect(resolveSongLanguages({
+      language: 'english',
+      lyrics: '오늘도 나는 너를 생각하며 노래해',
+    })).toEqual({
+      languages: [],
+      otherLanguages: ['Korean'],
+      source: 'detected',
+    })
+
+    expect(resolveSongLanguages({
+      language: 'english',
+      lyrics: '오늘도 나는 너를 생각해 baby tonight we are young',
+    })).toEqual({
+      languages: ['English'],
+      otherLanguages: ['Korean'],
+      source: 'detected',
+    })
+
+    expect(resolveSongLanguages({
+      language: 'spanish',
+      lyrics: 'Despacito quiero respirar tu cuello despacito',
+    })).toEqual({
+      languages: [],
+      otherLanguages: ['Spanish'],
+      source: 'detected',
+    })
+
+    expect(resolveSongLanguages({
+      language: 'malay',
+      lyrics: 'Aku selalu cinta dan rindu dalam hati bersama dirimu',
+    })).toEqual({
+      languages: ['Malay'],
+      otherLanguages: [],
+      source: 'detected',
+    })
+  })
+
   it('detects languages from lyrics across supported scripts and Malay stopwords', () => {
     expect(detectLanguagesFromLyrics('We are walking home together tonight')).toMatchObject({ languages: ['English'], detected: true })
     expect(detectLanguagesFromLyrics('我們一起走過這條熟悉的街道')).toMatchObject({ languages: ['Chinese'], detected: true })

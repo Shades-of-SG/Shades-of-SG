@@ -1,5 +1,6 @@
 const PLACEHOLDER_RE = /^\s*\[[^\]]+\]\s*$/
 const CJK_RE = /[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]/
+const HAN_KANA_RE = /[\u4e00-\u9fff\u3040-\u30ff]/
 const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/
 const HEAVY_VFX = new Set(['glass_shatter', 'invert_flash', 'shockwave'])
 const HEAVY_VFX_COOLDOWN_MS = 1800
@@ -76,7 +77,21 @@ export function tokenizeLineText(text) {
   const cleaned = String(text || '').trim().replace(/\s+/g, ' ')
   if (!cleaned) return []
   if (/\s/.test(cleaned)) {
-    return cleaned.split(/\s+/).filter(Boolean)
+    const rawTokens = cleaned.split(/\s+/).filter(Boolean)
+    const tokens = []
+    for (const token of rawTokens) {
+      if (HAN_KANA_RE.test(token)) {
+        const chars = Array.from(token)
+        if (chars.length > 4) {
+          for (let i = 0; i < chars.length; i += 2) {
+            tokens.push(chars.slice(i, i + 2).join(''))
+          }
+          continue
+        }
+      }
+      tokens.push(token)
+    }
+    return tokens
   }
   if (CJK_RE.test(cleaned)) {
     const chars = Array.from(cleaned)
@@ -92,9 +107,10 @@ export function tokenizeLineText(text) {
 
 function normalizeLyricKey(text) {
   return String(text || '')
+    .normalize('NFKC')
     .toLowerCase()
     .replace(/\[.*?\]/g, '')
-    .replace(/[^\p{L}\p{N}\s]+/gu, '')
+    .replace(/[^\p{L}\p{M}\p{N}\s]+/gu, '')
     .replace(/\s+/g, ' ')
     .trim()
 }

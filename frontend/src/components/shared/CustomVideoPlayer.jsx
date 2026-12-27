@@ -148,6 +148,7 @@ export default function CustomVideoPlayer({
       stageRef.current.style.setProperty('--stage-scale', '1')
       stageRef.current.style.setProperty('--stage-shake-x', '0px')
       stageRef.current.style.setProperty('--stage-shake-y', '0px')
+      stageRef.current.style.setProperty('--stage-filter', 'none')
     }
   }, [])
 
@@ -163,13 +164,15 @@ export default function CustomVideoPlayer({
         return
       }
       const progress = Math.min(1, (now - startedAt) / durationMs)
-      const decay = Math.pow(1 - progress, 2)
-      const scale = 1 + 0.065 * decay
+      const decay = Math.pow(1 - progress, 2.6)
+      const scale = 1 + 0.08 * decay
+      const exposure = 1 + 0.26 * Math.pow(1 - progress, 3)
       const shakeX = Math.sin(progress * Math.PI * 5) * 6 * decay
       const shakeY = Math.cos(progress * Math.PI * 4) * 3.5 * decay
       el.style.setProperty('--stage-scale', scale.toFixed(4))
       el.style.setProperty('--stage-shake-x', `${shakeX.toFixed(2)}px`)
       el.style.setProperty('--stage-shake-y', `${shakeY.toFixed(2)}px`)
+      el.style.setProperty('--stage-filter', `brightness(${exposure.toFixed(3)})`)
       if (progress < 1) punchAnimRef.current = requestAnimationFrame(step)
       else clearStagePunch()
     }

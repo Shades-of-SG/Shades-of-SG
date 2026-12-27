@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import RhythmGame from './RhythmGame'
@@ -334,9 +334,10 @@ describe('RhythmGame controls and lifecycle', () => {
   it('persists Lyric FX mode selection and removes the kinetic stage when Off', async () => {
     renderGame()
 
-    const full = await screen.findByRole('button', { name: 'Full' })
-    const subtle = screen.getByRole('button', { name: 'Subtle' })
-    const off = screen.getByRole('button', { name: 'Off' })
+    const lyricFxGroup = await screen.findByRole('group', { name: 'Lyric FX' })
+    const full = within(lyricFxGroup).getByRole('button', { name: 'Full' })
+    const subtle = within(lyricFxGroup).getByRole('button', { name: 'Subtle' })
+    const off = within(lyricFxGroup).getByRole('button', { name: 'Off' })
 
     expect(full).toHaveAttribute('aria-pressed', 'true')
     expect(screen.getByTestId('rhythm-kinetic-stage')).toBeInTheDocument()
@@ -368,7 +369,7 @@ describe('RhythmGame controls and lifecycle', () => {
     expect(document.querySelector('main.rhythm-page')).toHaveClass('lyric-fx-subtle')
   })
 
-  it('defaults Length to Full Song on desktop and 1 Min on Holobox portrait or OH@gmail.com', async () => {
+  it('defaults Length to Full on desktop and 1 Min on Holobox portrait or OH@gmail.com', async () => {
     const longChart = {
       ...chart('medium'),
       durationMs: 180000,
@@ -379,10 +380,12 @@ describe('RhythmGame controls and lifecycle', () => {
     }
     mocks.loadBeatmap.mockResolvedValue(longChart)
 
-    // Desktop guest -> Full Song
+    // Desktop guest -> Full
     renderGame()
-    expect(await screen.findByRole('button', { name: 'Full Song' })).toHaveAttribute('aria-pressed', 'true')
-    expect(screen.getByRole('button', { name: '1 Min' })).toHaveAttribute('aria-pressed', 'false')
+    const desktopLength = await screen.findByRole('group', { name: 'Length' })
+    expect(within(desktopLength).getByRole('button', { name: 'Full' })).toHaveAttribute('aria-pressed', 'true')
+    expect(within(desktopLength).getByRole('button', { name: '30s' })).toHaveAttribute('aria-pressed', 'false')
+    expect(within(desktopLength).getByRole('button', { name: '1 Min' })).toHaveAttribute('aria-pressed', 'false')
     cleanup()
 
     // OH@gmail.com -> 1 Min
@@ -394,6 +397,7 @@ describe('RhythmGame controls and lifecycle', () => {
     })))
     renderGame()
     expect(await screen.findByRole('button', { name: '1 Min' })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByRole('button', { name: '30s' })).toHaveAttribute('aria-pressed', 'false')
     expect(screen.getByText('MEDIUM · 1 MIN')).toBeInTheDocument()
     cleanup()
 
@@ -409,29 +413,43 @@ describe('RhythmGame controls and lifecycle', () => {
     })))
     renderGame()
     expect(await screen.findByRole('button', { name: '1 Min' })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByRole('button', { name: '30s' })).toHaveAttribute('aria-pressed', 'false')
   })
 
-  it('slices notes and auto-finishes cleanly at the 1 Min cutoff', async () => {
+  it('trims 1 Min start before the first vocal line, fades in, tracks progress from 0%, and finishes after ~60s', async () => {
     let nextFrame
+    mocks.fetchSongDetails.mockResolvedValueOnce({
+      ...song,
+      durationSecs: 180,
+      transcriptionSegments: [
+        { start: 10, end: 14, text: 'First lyric line' },
+        { start: 15, end: 19, text: 'Second lyric line' },
+      ],
+    })
     mocks.loadBeatmap.mockResolvedValueOnce({
       ...chart('medium'),
       bpm: 120,
       durationMs: 180000,
       generationSource: 'AUDIO',
       notes: [
-        { id: 'n1', lane: 0, startMs: 1000, status: 'pending', type: 'tap' },
+        { id: 'intro', lane: 0, startMs: 4000, status: 'pending', type: 'tap' },
+        { id: 'n1', lane: 0, startMs: 10000, status: 'pending', type: 'tap' },
         { id: 'n2', lane: 1, startMs: 120000, status: 'pending', type: 'tap' },
       ],
     })
     renderGame()
 
     const oneMin = await screen.findByRole('button', { name: '1 Min' })
+    await waitFor(() => expect(oneMin).toBeEnabled())
     fireEvent.click(oneMin)
     expect(oneMin).toHaveAttribute('aria-pressed', 'true')
     expect(await screen.findByText('MEDIUM · 1 MIN')).toBeInTheDocument()
+    expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '0')
+
+    const audio = document.querySelector('audio')
+    await waitFor(() => expect(audio.currentTime).toBeCloseTo(8.2, 2))
 
     const start = await screen.findByRole('button', { name: 'Start' })
-    const audio = document.querySelector('audio')
     vi.useFakeTimers()
     vi.stubGlobal('requestAnimationFrame', vi.fn((callback) => { nextFrame = callback; return 1 }))
 
@@ -442,12 +460,92 @@ describe('RhythmGame controls and lifecycle', () => {
       await Promise.resolve()
     })
 
-    Object.defineProperty(audio, 'currentTime', { configurable: true, value: 60.5, writable: true })
+    expect(audio.currentTime).toBeCloseTo(8.2, 2)
+    expect(audio.volume).toBe(0)
+
+    // Mid fade-in ramps volume upward
+    audio.currentTime = 8.425
+    await act(async () => nextFrame?.())
+    expect(audio.volume).toBeCloseTo(0.4, 1)
+
+    // At 60.5s the trimmed 1 Min run (8.2s -> 68.2s) is still playing
+    audio.currentTime = 60.5
+    await act(async () => nextFrame?.())
+    expect(screen.queryByText('Results screen')).not.toBeInTheDocument()
+
+    // Past 68.2s finishes cleanly with only the in-window note
+    audio.currentTime = 68.5
+    await act(async () => nextFrame?.())
+    expect(screen.getByText('Results screen')).toBeInTheDocument()
+    expect(JSON.parse(sessionStorage.getItem('shades-of-sg:pending-rhythm-score-claim'))).toMatchObject({
+      totalNotes: 1,
+    })
+  })
+
+  it('jumps to the detected peak chorus window in 30s mode, syncs scene frames, and finishes at the 30s cutoff', async () => {
+    let nextFrame
+    const peakSong = {
+      ...song,
+      title: 'City Lights',
+      durationSecs: 180,
+      sceneFrames: [
+        { id: 'f1', sceneSegmentId: 's1', startTime: 0, endTime: 35, imageUrl: 'https://img.example/intro.jpg' },
+        { id: 'f2', sceneSegmentId: 's2', startTime: 35, endTime: 90, imageUrl: 'https://img.example/chorus.jpg' },
+      ],
+      transcriptionSegments: [
+        { start: 9, end: 14, text: 'Quiet verse opening line' },
+        { start: 40, end: 45, text: 'Under the city lights tonight' },
+        { start: 53, end: 59, text: 'Under the city lights tonight' },
+      ],
+    }
+    const peakNotes = [
+      { id: 'verse-1', lane: 0, startMs: 9000, status: 'pending', type: 'tap' },
+      ...Array.from({ length: 24 }, (_, idx) => ({
+        id: `chorus-${idx}`,
+        lane: idx % 4,
+        startMs: 40000 + idx * 1000,
+        status: 'pending',
+        type: 'tap',
+      })),
+    ]
+    mocks.fetchSongDetails.mockResolvedValueOnce(peakSong)
+    mocks.loadBeatmap.mockResolvedValueOnce({
+      ...chart('medium'),
+      bpm: 120,
+      durationMs: 180000,
+      generationSource: 'AUDIO',
+      notes: peakNotes,
+    })
+    renderGame()
+
+    const thirtySec = await screen.findByRole('button', { name: '30s' })
+    await waitFor(() => expect(thirtySec).toBeEnabled())
+    fireEvent.click(thirtySec)
+    expect(thirtySec).toHaveAttribute('aria-pressed', 'true')
+    expect(await screen.findByText('MEDIUM · 30S')).toBeInTheDocument()
+
+    const audio = document.querySelector('audio')
+    await waitFor(() => expect(audio.currentTime).toBeCloseTo(38.2, 2))
+    expect(screen.getByTestId('rhythm-background-frames').querySelector('.rhythm-background-frame--active'))
+      .toHaveAttribute('src', 'https://img.example/chorus.jpg')
+
+    const start = await screen.findByRole('button', { name: 'Start' })
+    vi.useFakeTimers()
+    vi.stubGlobal('requestAnimationFrame', vi.fn((callback) => { nextFrame = callback; return 1 }))
+
+    await act(async () => {
+      fireEvent.click(start)
+      await Promise.resolve()
+      vi.advanceTimersByTime(2800)
+      await Promise.resolve()
+    })
+
+    audio.currentTime = 68.5
     await act(async () => nextFrame?.())
 
     expect(screen.getByText('Results screen')).toBeInTheDocument()
     expect(JSON.parse(sessionStorage.getItem('shades-of-sg:pending-rhythm-score-claim'))).toMatchObject({
-      totalNotes: 1,
+      totalNotes: 24,
     })
   })
 

@@ -108,3 +108,43 @@ test('analyzePcmSamples works directly and missing file returns null gracefully'
 
   await expect(analyzeAudioBeats('/nonexistent/does-not-exist.wav')).resolves.toBeNull()
 })
+
+test('power-weighted spectral centroid separates low and high tones and populates energyContour bins', () => {
+  const sampleRate = 22050
+  const durationSecs = 8
+  const totalSamples = durationSecs * sampleRate
+  const samples = new Float32Array(totalSamples)
+  const beatSecs = 0.5
+
+  for (let idx = 0; idx < 14; idx += 1) {
+    const startIdx = Math.round((0.5 + idx * beatSecs) * sampleRate)
+    const freq = idx % 2 === 0 ? 110 : 2200
+    const hitLen = Math.round(0.18 * sampleRate)
+    for (let i = 0; i < hitLen && startIdx + i < totalSamples; i += 1) {
+      const env = Math.exp(-i / (0.06 * sampleRate))
+      samples[startIdx + i] += Math.sin((2 * Math.PI * freq * i) / sampleRate) * env * 0.8
+    }
+  }
+
+  const analysis = analyzePcmSamples(samples, sampleRate)
+  expect(analysis).not.toBeNull()
+  const lowOnsets = analysis.onsets.filter((onset) => {
+    const beatIndex = Math.round((onset.timeMs - 500) / 500)
+    return beatIndex >= 0 && beatIndex % 2 === 0
+  })
+  const highOnsets = analysis.onsets.filter((onset) => {
+    const beatIndex = Math.round((onset.timeMs - 500) / 500)
+    return beatIndex >= 0 && beatIndex % 2 === 1
+  })
+  expect(lowOnsets.length).toBeGreaterThanOrEqual(3)
+  expect(highOnsets.length).toBeGreaterThanOrEqual(3)
+  for (const onset of lowOnsets) expect(onset.centroid).toBeLessThan(0.35)
+  for (const onset of highOnsets) expect(onset.centroid).toBeGreaterThan(0.65)
+
+  expect(analysis.energyContour.length).toBeGreaterThan(0)
+  for (const bin of analysis.energyContour) {
+    expect(Number.isFinite(bin.centroid)).toBe(true)
+    expect(bin.centroid).toBeGreaterThanOrEqual(0)
+    expect(bin.centroid).toBeLessThanOrEqual(1)
+  }
+})

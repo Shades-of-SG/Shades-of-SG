@@ -15,11 +15,13 @@ const {
     buildTimedSegmentsFromWords,
     chunkWordsForAi,
     DEFAULT_TRANSCRIPTION_MODEL,
+    expandSegmentsToTimedWords,
     extractProperNounWordIndices,
     filterWhisperHallucinations,
     formatLyricsDraft,
     getTranscriptionConfigStatus,
     isPromptEcho,
+    joinLyricTokens,
     normalizeLyricBlockWords,
     normalizeLyricLineText,
     normalizeLyricWordCasing,
@@ -830,5 +832,44 @@ describe('transcription service', () => {
 
         expect(result.alignment).toBeUndefined();
         expect(result.lyrics).toBe('Whisper heard this line');
+    });
+
+    test('joins Japanese tokens without spaces while preserving spaces for mixed Japanese+English and Korean', () => {
+        expect(joinLyricTokens(['君', 'の', '名', 'は'])).toBe('君の名は');
+        expect(joinLyricTokens(['君', 'の', '名', 'は', 'baby'])).toBe('君の名は baby');
+        expect(joinLyricTokens(['오늘도', '나는', '너를', '생각해'])).toBe('오늘도 나는 너를 생각해');
+
+        const wordSegs = buildTimedSegmentsFromWords([
+            { word: '君', start: 0.0, end: 0.3 },
+            { word: 'の', start: 0.3, end: 0.6 },
+            { word: '名', start: 0.6, end: 0.9 },
+            { word: 'は', start: 0.9, end: 1.2 },
+            { word: 'baby', start: 1.25, end: 1.8 },
+        ], 5);
+        expect(wordSegs).toHaveLength(1);
+        expect(wordSegs[0].text).toBe('君の名は baby');
+    });
+
+    test('chunks unspaced Japanese/Chinese segments in expandSegmentsToTimedWords when words are absent', () => {
+        const expandedJa = expandSegmentsToTimedWords([
+            { start: 0, end: 4, text: '君の名は今日も風の中で' },
+        ], 5);
+        expect(expandedJa.length).toBeGreaterThan(1);
+        expect(expandedJa.map((w) => w.word).join('')).toBe('君の名は今日も風の中で');
+
+        const expandedKo = expandSegmentsToTimedWords([
+            { start: 0, end: 4, text: '오늘도 나는 너를 생각해' },
+        ], 5);
+        expect(expandedKo.map((w) => w.word)).toEqual(['오늘도', '나는', '너를', '생각해']);
+    });
+
+    test('filters Japanese, Korean, and Chinese Whisper boilerplate hallucinations', () => {
+        const filtered = filterWhisperHallucinations([
+            { start: 0.0, end: 2.0, text: 'ご視聴ありがとうございました。' },
+            { start: 2.5, end: 6.0, text: '君の名は今日も風の中で' },
+            { start: 6.5, end: 8.0, text: '구독과 좋아요 부탁드립니다' },
+            { start: 8.5, end: 9.5, text: '感谢观看！' },
+        ]);
+        expect(filtered.map((s) => s.text)).toEqual(['君の名は今日も風の中で']);
     });
 });

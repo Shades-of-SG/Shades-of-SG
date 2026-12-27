@@ -200,7 +200,7 @@ export default function SongsLibrary() {
 
   const catalog = availableSongs.length > 0 ? availableSongs : songs
   const options = useMemo(() => ({
-    languageOptions: [...new Set(catalog.flatMap((song) => song.languages || []))].sort(),
+    languageOptions: [...new Set(catalog.flatMap((song) => [...(song.languages || []), ...(song.otherLanguages || [])]).filter(Boolean))].sort(),
     moodOptions: [...new Set(catalog.flatMap((song) => song.moodTags || []))].sort(),
     themeOptions: [...new Set(catalog.map((song) => song.theme).filter(Boolean))].sort(),
   }), [catalog])

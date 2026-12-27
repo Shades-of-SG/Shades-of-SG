@@ -47,7 +47,7 @@ const {
   isHeritageTheme,
 } = require('../config/visualStyles')
 const { generateScenePlan } = require('../services/aiScenePlanner')
-const { generateSingleFrame } = require('../services/frameGenerator')
+const { generateSingleFrame, normalizeCacheKey } = require('../services/frameGenerator')
 const { optimizeImageUrlForAssembly } = require('../services/videoAssembler')
 const { generateSongCurationDetails } = require('../services/aiCurationPlanner')
 const { resetOpenAiTextClientForTests } = require('../services/openaiTextClient')
@@ -365,5 +365,67 @@ describe('aiCurationPlanner adaptive context', () => {
     const systemContent = mockChatCreate.mock.calls[0][0].messages[0].content
     expect(systemContent).toContain('Singapore culture enthusiasts')
     expect(systemContent).toContain('Singapore heritage context')
+  })
+})
+
+describe('multilingual chorus normalization in scene planning and frame caching', () => {
+  const originalKey = process.env.OPENAI_API_KEY
+
+  beforeEach(() => {
+    jest.clearAllMocks()
+    resetOpenAiTextClientForTests()
+    process.env.OPENAI_API_KEY = 'test-key'
+  })
+
+  afterAll(() => {
+    if (originalKey === undefined) delete process.env.OPENAI_API_KEY
+    else process.env.OPENAI_API_KEY = originalKey
+  })
+
+  it('does not collide unrelated mixed K-pop scenes sharing English filler words and deduplicates identical non-Latin choruses', async () => {
+    GenerationJob.findByPk.mockResolvedValue({ id: 'job-kpop', status: 'PROCESSING', save: jest.fn() })
+    Song.findByPk.mockResolvedValue({
+      id: 'song-kpop',
+      title: 'Starlight Seoul',
+      artist: 'Luna',
+      theme: 'Synthwave Glow',
+      transcriptionSegments: [
+        { id: 'b0', start: 0, end: 4, text: '오늘도 나는 너를 생각해 yeah' },
+        { id: 'b1', start: 4, end: 8, text: '어둠 속에서 별을 바라봐 yeah' },
+        { id: 'b2', start: 8, end: 12, text: '君の名は今日も風の中で' },
+        { id: 'b3', start: 12, end: 16, text: '君の名は今日も風の中で' },
+      ],
+      update: jest.fn().mockResolvedValue(true),
+    })
+    mockChatCreate.mockResolvedValue({
+      choices: [{
+        message: {
+          content: JSON.stringify({
+            chosenTheme: 'Synthwave Glow',
+            visualStyle: 'Neon Seoul night rain with magenta reflections.',
+            scenes: [
+              { startBlock: 0, endBlock: 0, visualPrompt: 'Warm rooftop daydream under pastel dusk sky.' },
+              { startBlock: 1, endBlock: 1, visualPrompt: 'Lonely silhouette gazing at stars from a dark alley.' },
+              { startBlock: 2, endBlock: 2, visualPrompt: 'Wind sweeping cherry blossoms across a twilight hill.' },
+              { startBlock: 3, endBlock: 3, visualPrompt: 'Different prompt that should unify to first Japanese chorus.' },
+            ],
+          }),
+        },
+      }],
+    })
+
+    const scenes = await generateScenePlan('job-kpop', 'song-kpop', {
+      visualStyle: 'synthwave-glow',
+      scenePacing: 'line_by_line',
+    })
+
+    expect(scenes).toHaveLength(4)
+    expect(scenes[0].visualPrompt).toBe('Warm rooftop daydream under pastel dusk sky.')
+    expect(scenes[1].visualPrompt).toBe('Lonely silhouette gazing at stars from a dark alley.')
+    expect(scenes[2].visualPrompt).toBe('Wind sweeping cherry blossoms across a twilight hill.')
+    expect(scenes[3].visualPrompt).toBe('Wind sweeping cherry blossoms across a twilight hill.')
+
+    expect(normalizeCacheKey(scenes[0].lyrics)).not.toBe(normalizeCacheKey(scenes[1].lyrics))
+    expect(normalizeCacheKey(scenes[2].lyrics)).toBe(normalizeCacheKey(scenes[3].lyrics))
   })
 })

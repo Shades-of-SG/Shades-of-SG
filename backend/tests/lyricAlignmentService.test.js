@@ -114,6 +114,8 @@ Chorus:
     test('tokenSimilarity handles exact, homophones, hyphenated stutter stems, and phonetics', () => {
         expect(normalizeTokenForMatch("Tomorrow's")).toBe('tomorrows');
         expect(normalizeTokenForMatch("'Cause")).toBe('cause');
+        expect(normalizeTokenForMatch('வானம்')).toBe('வானம்');
+        expect(normalizeTokenForMatch('வெளிச்சம்!')).toBe('வெளிச்சம்');
         expect(phoneticKey('phone')).toBe(phoneticKey('fone'));
 
         expect(tokenSimilarity("tomorrow's", 'tomorrows')).toBe(1);

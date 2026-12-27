@@ -13,6 +13,7 @@ const AMBIENT_PARTICLES = Object.freeze(['none', 'embers', 'stars', 'rain_streak
 const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/
 const PLACEHOLDER_RE = /^\s*\[[^\]]+\]\s*$/
 const CJK_RE = /[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]/
+const HAN_KANA_RE = /[\u4e00-\u9fff\u3040-\u30ff]/
 const HEAVY_VFX_COOLDOWN_MS = 1800
 
 const VIBE_PALETTES = Object.freeze({
@@ -129,9 +130,10 @@ function normalizeHex(value, fallback = null) {
 
 function normalizeLyricKey(text) {
   return String(text || '')
+    .normalize('NFKC')
     .toLowerCase()
     .replace(/\[.*?\]/g, '')
-    .replace(/[^\p{L}\p{N}\s]+/gu, '')
+    .replace(/[^\p{L}\p{M}\p{N}\s]+/gu, '')
     .replace(/\s+/g, ' ')
     .trim()
 }
@@ -140,7 +142,21 @@ function tokenizeLineText(text) {
   const cleaned = String(text || '').trim().replace(/\s+/g, ' ')
   if (!cleaned) return []
   if (/\s/.test(cleaned)) {
-    return cleaned.split(/\s+/).filter(Boolean)
+    const rawTokens = cleaned.split(/\s+/).filter(Boolean)
+    const tokens = []
+    for (const token of rawTokens) {
+      if (HAN_KANA_RE.test(token)) {
+        const chars = Array.from(token)
+        if (chars.length > 4) {
+          for (let i = 0; i < chars.length; i += 2) {
+            tokens.push(chars.slice(i, i + 2).join(''))
+          }
+          continue
+        }
+      }
+      tokens.push(token)
+    }
+    return tokens
   }
   if (CJK_RE.test(cleaned)) {
     const chars = Array.from(cleaned)
@@ -569,35 +585,35 @@ async function generateKineticLyrics(song, { vibe = 'auto', sceneSegments = null
     }
   }
 
-  const system = `You are a kinetic lyric video & osu! storyboard Edit Director.
+  const system = `You are a modern Alight Motion / music-video kinetic lyric Edit Director.
 You receive indexed lyric lines and indexed words with timestamps.
-Your job is to return a JSON choreography script that chooses visual presets, accent colors, and sparse high-impact VFX bursts.
+Your job is to return a JSON choreography script that chooses visual presets, cohesive accent color, and sparse optical VFX bursts with strong verse-to-chorus contrast.
 
 STRICT RULES:
 1. NEVER rewrite, output, or invent lyric text. Reference ONLY existing integer lineIndex and wordIndex values.
 2. Available resolvedVibe values: minimal_tiktok | hero_3d_edit | nightcore_glow.
 3. Available mode values: phrase_build | hero_word | hero_3d | glitch_cut | karaoke_soft.
-   - phrase_build: centered tall condensed build-up shifting left word by word (Clip 1 look).
-   - hero_word: massive single word punch centered on screen.
-   - hero_3d: giant translucent 3D metallic block letters with slam (Clip 2 look; best for key hook/chorus words).
-   - glitch_cut: sharp RGB-split cut for intense drops/transitions.
-   - karaoke_soft: calm verse styling so big chorus moments stand out.
+   - phrase_build: crisp condensed masked baseline build-ups with subtle italic serif accent words.
+   - hero_word: bold Z-zoom slam single-word impact with anamorphic flare on climax peaks.
+   - hero_3d: liquid-chrome / frosted-glass dimensional word slam (best for standout chorus/hook words).
+   - glitch_cut: razor-clean horizontal kinetic slice cut with flash beam for sharp drops & transitions.
+   - karaoke_soft: depth-of-field blur-to-focus flow for calm verses so chorus drops hit harder.
 4. Available font values: condensed | impact | editorial.
 5. Available emphasis values: normal | accent | climax.
 6. Available vfx / lineVfx values: null | glass_shatter | invert_flash | camera_punch | spark_burst | shockwave.
-   - Save heavy VFX (glass_shatter, invert_flash, shockwave) for genuine emotional/drop peaks — keep at least 1800ms apart.
+   - Treat invert_flash as an optical exposure flash, glass_shatter as refractive glass prisms, and save heavy VFX (glass_shatter, invert_flash, shockwave) for genuine emotional/drop peaks — keep at least 1800ms apart.
 7. Available ambientParticles values: none | embers | stars | rain_streaks | petals.
-8. All colors must be valid 6-digit hex strings (#RRGGBB).
+8. All colors must be valid 6-digit hex strings (#RRGGBB). Keep the palette restrained and cohesive: crisp luminous primary (#f8fafc or #ffffff) plus ONE disciplined accent color tailored to the song mood.
 9. Vibe steering:
-   - minimal_tiktok: mostly phrase_build + condensed, crisp invert_flash on drops, selective hero_word on hooks.
-   - hero_3d_edit: bold hero_3d + hero_word + impact, metallic crimson/accent climax words, glass_shatter & camera_punch.
-   - nightcore_glow: energetic phrase_build + hero_word + glitch_cut, glowing embers/stars, spark_burst & shockwave.
-   - auto: pick the best resolvedVibe for the song's theme/mood and create strong verse-to-chorus contrast.
+   - minimal_tiktok (Clean Masked Edit): mostly phrase_build + karaoke_soft focus flow, editorial italic accents, sparse optical exposure hits (invert_flash) on key drops.
+   - hero_3d_edit (Chrome & Impact Edit): liquid chrome hero_3d + Z-slam hero_word on hooks, refractive glass_shatter & camera_punch exposure pulses on peaks, calm karaoke_soft verses for contrast.
+   - nightcore_glow (Hyper Motion Edit): kinetic slice glitch_cut + rapid hero_word slams + phrase_build, anamorphic flares, bokeh embers/stars, spark_burst & shockwave.
+   - auto (AI Director): pick the best resolvedVibe for the song's theme/mood and sculpt dynamic verse-to-chorus contrast.
 
 Return JSON in this exact shape:
 {
   "resolvedVibe": "hero_3d_edit",
-  "palette": { "primary": "#f8fafc", "accent": "#ff2d55", "secondary": "#38bdf8", "particleColor": "#ff4d8d" },
+  "palette": { "primary": "#f8fafc", "accent": "#ff2d55", "secondary": "#e2e8f0", "particleColor": "#ff4d8d" },
   "ambientParticles": "embers",
   "directives": [
     {

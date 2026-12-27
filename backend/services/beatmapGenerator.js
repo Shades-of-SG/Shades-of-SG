@@ -37,6 +37,39 @@ function getEnergyAtMs(analysis, timeMs) {
   return timeMs < contour[0].timeMs ? contour[0].energy : contour[contour.length - 1].energy
 }
 
+function getCentroidAtMs(analysis, timeMs) {
+  const contour = Array.isArray(analysis?.energyContour) ? analysis.energyContour : []
+  if (contour.length) {
+    let bin = contour[contour.length - 1]
+    if (timeMs < contour[0].timeMs) {
+      bin = contour[0]
+    } else {
+      for (let i = 0; i < contour.length; i += 1) {
+        if (timeMs >= contour[i].timeMs && timeMs <= contour[i].endMs) {
+          bin = contour[i]
+          break
+        }
+      }
+    }
+    if (Number.isFinite(Number(bin?.centroid))) {
+      return clamp(Number(bin.centroid), 0, 1)
+    }
+  }
+
+  const onsets = Array.isArray(analysis?.onsets) ? analysis.onsets : []
+  let nearest = null
+  let bestDist = 1500
+  for (const onset of onsets) {
+    if (onset?.synthetic || !Number.isFinite(Number(onset?.centroid))) continue
+    const dist = Math.abs(Number(onset.timeMs) - timeMs)
+    if (dist <= bestDist) {
+      bestDist = dist
+      nearest = onset
+    }
+  }
+  return nearest ? clamp(Number(nearest.centroid), 0, 1) : 0.5
+}
+
 function filterOnsetsWithSpacing(candidates, minStepMs) {
   const sorted = [...candidates].sort((a, b) => a.timeMs - b.timeMs || a.gridRank - b.gridRank || b.strength - a.strength)
   const picked = []
@@ -67,11 +100,9 @@ function buildGridFallbackOnsets(analysis, durationMs, stepBeats = 1, minEnergy 
   const stepMs = beatMs * stepBeats
   const generated = []
 
-  let index = 0
   for (let t = startOffset; t < durationMs - 200; t += stepMs) {
     const timeMs = Math.round(t)
     if (timeMs < 150 || timeMs >= durationMs - 150) {
-      index += 1
       continue
     }
     const energy = getEnergyAtMs(analysis, timeMs)
@@ -84,7 +115,7 @@ function buildGridFallbackOnsets(analysis, durationMs, stepBeats = 1, minEnergy 
         rawTimeMs: timeMs,
         strength: Number((0.18 + energy * 0.32).toFixed(3)),
         energy,
-        centroid: 0.25 + ((index % 4) * 0.18),
+        centroid: getCentroidAtMs(analysis, timeMs),
         dominantBand: isDownbeat ? 'low' : 'mid',
         gridRank: isDownbeat ? 0 : (isWholeBeat ? 1 : 2),
         isBigImpact: isDownbeat && energy >= 0.78,
@@ -92,37 +123,147 @@ function buildGridFallbackOnsets(analysis, durationMs, stepBeats = 1, minEnergy 
         synthetic: true,
       })
     }
-    index += 1
   }
   return generated
 }
 
-function assignMusicalLanes(events, beatMs, { mode = 'original' } = {}) {
+function computeRelativePitches(events) {
+  const realVals = events
+    .filter((event) => !event.synthetic && Number.isFinite(Number(event.centroid)))
+    .map((event) => Number(event.centroid))
+  const pool = realVals.length >= 8
+    ? realVals
+    : events
+      .filter((event) => Number.isFinite(Number(event.centroid)))
+      .map((event) => Number(event.centroid))
+  if (pool.length < 2) return events.map(() => 0.5)
+
+  const sorted = [...pool].sort((a, b) => a - b)
+  if (sorted[sorted.length - 1] - sorted[0] < 0.015) {
+    return events.map(() => 0.5)
+  }
+
+  const n = sorted.length
+  return events.map((event) => {
+    const c = Number.isFinite(Number(event.centroid)) ? Number(event.centroid) : 0.5
+    let lo = 0
+    let hi = n
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1
+      if (sorted[mid] < c) lo = mid + 1
+      else hi = mid
+    }
+    let lo2 = lo
+    let hi2 = n
+    while (lo2 < hi2) {
+      const mid = (lo2 + hi2) >> 1
+      if (sorted[mid] <= c) lo2 = mid + 1
+      else hi2 = mid
+    }
+    const avgRank = (lo + Math.max(lo, lo2 - 1)) * 0.5
+    return clamp(avgRank / Math.max(1, n - 1), 0, 1)
+  })
+}
+
+function assignMusicalLanes(events, beatMs, { mode = 'original', beatOffsetMs = 0, downbeatParity = 0 } = {}) {
+  const relPitches = computeRelativePitches(events)
+  const phraseBeats = mode === 'easy' ? (beatMs < 500 ? 8 : 4) : 4
+  const downbeatAnchorMs = beatOffsetMs + (downbeatParity ? beatMs : 0)
+  const phraseIdxOf = (t) => Math.floor(
+    Math.max(0, Math.floor((t - downbeatAnchorMs + beatMs * 0.25) / beatMs)) / phraseBeats
+  )
+
+  let startSide = 0
+  if (events.length > 0) {
+    const p0 = phraseIdxOf(events[0].timeMs)
+    let sum = 0
+    let count = 0
+    for (let i = 0; i < events.length && phraseIdxOf(events[i].timeMs) === p0; i += 1) {
+      sum += relPitches[i]
+      count += 1
+    }
+    startSide = count > 0 && (sum / count) >= 0.5 ? 1 : 0
+  }
+
   const laneAvailableAt = [0, 0, 0, 0]
   let previousLane = -1
   let previousTimeMs = Number.NEGATIVE_INFINITY
-  let stepDir = 1
-  let handToggle = 0
+  let prevRelPitch = 0.5
+  let prevPhraseIndex = -1
+  let homeSide = startSide
+  let fastStreak = 0
+  let rollDir = startSide === 0 ? 1 : -1
 
   return events.map((event, idx) => {
-    const centroid = clamp(Number(event.centroid) || 0.5, 0, 1)
-    let lane = Math.min(3, Math.floor(centroid * 4))
+    const rel = relPitches[idx]
+    const pIdx = phraseIdxOf(event.timeMs)
+    if (previousLane !== -1 && pIdx !== prevPhraseIndex) {
+      homeSide = 1 - homeSide
+    }
 
+    const homeLanes = homeSide === 0 ? [0, 1] : [2, 3]
+    const homeLane = rel === 0.5
+      ? (homeSide === 0 ? homeLanes[0] : homeLanes[1])
+      : (rel < 0.5 ? homeLanes[0] : homeLanes[1])
+    const soundLane = Math.min(3, Math.floor(rel * 4))
+    const dt = event.timeMs - previousTimeMs
+    const samePhrase = pIdx === prevPhraseIndex
+    const delta = rel - prevRelPitch
+    fastStreak = dt < beatMs * 0.62 ? fastStreak + 1 : 0
+
+    let lane
     if (mode === 'easy') {
-      const sameZone = lane === previousLane
-      if (sameZone || Math.abs(event.timeMs - previousTimeMs) < Math.max(600, beatMs * 1.4)) {
-        lane = (previousLane === -1 ? lane : (previousLane + (idx % 2 === 0 ? 1 : 3)) % 4)
+      if (previousLane === -1) {
+        lane = homeLane
+      } else if (!samePhrase) {
+        lane = dt < beatMs * 2.0 ? (homeSide === 1 ? 2 : 1) : homeLane
+      } else {
+        lane = homeLane
+        if (lane === previousLane) {
+          lane = previousLane === homeLanes[0] ? homeLanes[1] : homeLanes[0]
+        }
       }
+    } else if (previousLane === -1) {
+      lane = homeLane
+      rollDir = lane <= 1 ? 1 : -1
+    } else if (!samePhrase) {
+      if (dt < beatMs * 1.15) {
+        if (previousLane === 0 && homeLane === 3) lane = 2
+        else if (previousLane === 3 && homeLane === 0) lane = 1
+        else lane = homeLane
+      } else {
+        lane = homeLane
+      }
+      rollDir = homeSide === 0 ? 1 : -1
+    } else if ((mode === 'hard' || mode === 'original') && fastStreak >= 3 && dt < beatMs * 0.62) {
+      if (previousLane === 0) rollDir = 1
+      else if (previousLane === 3) rollDir = -1
+      lane = clamp(previousLane + rollDir, 0, 3)
+    } else if (Math.abs(delta) >= 0.16) {
+      const dir = delta > 0 ? 1 : -1
+      if ((previousLane === 0 && dir === -1) || (previousLane === 3 && dir === 1)) {
+        lane = previousLane - dir
+      } else if (Math.abs(delta) >= 0.52 && Math.abs(soundLane - previousLane) >= 2 && dt >= beatMs * 0.55) {
+        lane = clamp(previousLane + dir * 2, 0, 3)
+      } else {
+        lane = clamp(previousLane + dir, 0, 3)
+      }
+      rollDir = dir
+    } else if (previousLane === homeLanes[0]) {
+      lane = homeLanes[1]
+    } else if (previousLane === homeLanes[1]) {
+      lane = homeLanes[0]
+    } else if (dt >= beatMs * 1.1) {
+      lane = homeLane
     } else {
-      const antiJackMs = Math.max(360, beatMs * (mode === 'hard' ? 0.75 : 1.05))
-      if (lane === previousLane && event.timeMs - previousTimeMs < antiJackMs) {
-        if (lane === 0) stepDir = 1
-        else if (lane === 3) stepDir = -1
-        lane = clamp(lane + stepDir, 0, 3)
-      } else if (lane === previousLane && idx > 0) {
-        const targetSide = handToggle % 2 === 0 ? [0, 1] : [2, 3]
-        lane = targetSide[Math.round(centroid) % 2]
-        if (lane === previousLane) lane = (lane + 1) % 4
+      lane = previousLane < homeLanes[0] ? homeLanes[0] : homeLanes[1]
+    }
+
+    if (lane === previousLane) {
+      if (homeLanes.includes(previousLane)) {
+        lane = previousLane === homeLanes[0] ? homeLanes[1] : homeLanes[0]
+      } else {
+        lane = previousLane < homeLanes[0] ? previousLane + 1 : previousLane - 1
       }
     }
 
@@ -130,10 +271,11 @@ function assignMusicalLanes(events, beatMs, { mode = 'original' } = {}) {
       lane = (lane + 1) % 4
     }
 
-    handToggle += lane <= 1 ? 1 : 0
     laneAvailableAt[lane] = event.timeMs + TAP_LANE_CLEAR_MS
     previousLane = lane
     previousTimeMs = event.timeMs
+    prevRelPitch = rel
+    prevPhraseIndex = pIdx
 
     return { ...event, lane }
   })
@@ -202,7 +344,11 @@ function buildNotesFromEvents(events, {
     validEvents,
     Math.max(difficultyConfig.minGapMs, mode === 'hard' ? 115 : mode === 'medium' ? 210 : mode === 'easy' ? 380 : difficultyConfig.minGapMs)
   )
-  const lanedEvents = assignMusicalLanes(spacedEvents, beatMs, { mode })
+  const lanedEvents = assignMusicalLanes(spacedEvents, beatMs, {
+    mode,
+    beatOffsetMs: startOffset,
+    downbeatParity: Number(analysis?.downbeatParity) || 0,
+  })
 
   const laneAvailableAt = [0, 0, 0, 0]
   const notes = []
@@ -267,7 +413,9 @@ function buildNotesFromEvents(events, {
       && startMs - lastChordMs >= chordMinSpacingMs
       && !shouldHold
     if (canChord) {
-      const candidatePartner = lane <= 1 ? [2, 3] : [0, 1]
+      const candidatePartner = lane <= 1
+        ? [lane + 2, lane === 0 ? 3 : 2]
+        : [lane - 2, lane === 2 ? 1 : 0]
       const partnerLane = candidatePartner.find((cand) => laneAvailableAt[cand] <= startMs)
       if (partnerLane !== undefined) {
         notes.push({
@@ -678,6 +826,7 @@ async function generateBeatmap(song, difficulty, options = {}) {
 }
 
 module.exports = {
+  assignMusicalLanes,
   buildOriginalBeatmap,
   classifyOriginalDifficulty,
   deriveTierBeatmap,

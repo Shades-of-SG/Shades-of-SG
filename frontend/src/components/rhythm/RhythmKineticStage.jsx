@@ -67,11 +67,22 @@ export default function RhythmKineticStage({
       ? pausedState
       : activeState
 
+  const rawMode = visibleState?.cue?.mode
+  const effectiveMode = rawMode
+    ? (fxMode === 'subtle' && rawMode === 'glitch_cut' ? 'phrase_build' : rawMode)
+    : null
+  const cueIntensity = !effectiveMode
+    ? 'idle'
+    : (effectiveMode === 'hero_word' || effectiveMode === 'hero_3d' || effectiveMode === 'glitch_cut')
+      ? 'hero'
+      : 'phrase'
+
   return (
     <div
       aria-hidden="true"
       className="rhythm-kinetic-stage"
       data-anchor={resolvedAnchor}
+      data-cue-intensity={cueIntensity}
       data-testid="rhythm-kinetic-stage"
     >
       <KineticVfxCanvas

@@ -10,10 +10,11 @@ const { isInstrumentalPlaceholderText } = require('../utils/sceneBlocks')
 function normalizeText(str) {
   if (!str || typeof str !== 'string') return ''
   return str
+    .normalize('NFKC')
     .toLowerCase()
     .replace(/\[.*?\]/g, '')
     .replace(/[\r\n]+/g, ' ')
-    .replace(/[^a-z0-9\s]/g, '')
+    .replace(/[^\p{L}\p{M}\p{N}\s]/gu, '')
     .replace(/\s+/g, ' ')
     .trim()
 }

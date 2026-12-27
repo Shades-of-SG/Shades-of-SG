@@ -148,10 +148,14 @@ export default function SongExperience() {
     ? new Date(song.createdAt).getFullYear()
     : new Date().getFullYear()
 
+  const songLanguages = [...new Set([
+    ...(Array.isArray(song.languages) ? song.languages : []),
+    ...(Array.isArray(song.otherLanguages) ? song.otherLanguages : []),
+  ].filter(Boolean))]
   const moodTags = Array.isArray(song.moodTags) && song.moodTags.length > 0
     ? song.moodTags
-    : Array.isArray(song.languages) && song.languages.length > 0
-    ? song.languages
+    : songLanguages.length > 0
+    ? songLanguages
     : ['Singaporean Heritage']
 
   const triviaList = Array.isArray(song.triviaQuestions) ? song.triviaQuestions : []

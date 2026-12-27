@@ -28,9 +28,11 @@ const openai = new OpenAI({ apiKey: process.env.OPENAI_API_KEY })
 function normalizeCacheKey(str) {
   if (!str || typeof str !== 'string') return ''
   return str
+    .normalize('NFKC')
     .toLowerCase()
     .replace(/\[.*?\]/g, '')        // Remove section headers like [Chorus]
-    .replace(/[^a-z0-9\s]/g, '')    // Strip all punctuation
+    .replace(/[\r\n]+/g, ' ')
+    .replace(/[^\p{L}\p{M}\p{N}\s]/gu, '') // Strip punctuation while preserving Unicode scripts
     .replace(/\s+/g, ' ')           // Collapse extra whitespace
     .trim()
 }

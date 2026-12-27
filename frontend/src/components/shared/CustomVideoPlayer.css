@@ -74,6 +74,7 @@
 
   .custom-video-player__frame-stage.is-kinetic-active,
   .custom-video-player__video.is-kinetic-active {
+    filter: var(--stage-filter, none);
     transform: translate3d(var(--stage-shake-x, 0px), var(--stage-shake-y, 0px), 0) scale(var(--stage-scale, 1));
     will-change: transform;
   }

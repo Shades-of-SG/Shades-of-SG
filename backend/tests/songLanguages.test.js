@@ -112,6 +112,58 @@ describe('songLanguages utility', () => {
         });
     });
 
+    test('handles mixed-language K-pop/J-pop, English-intro mislabels, and leaves Latin-script languages alone', () => {
+        expect(resolveDetectedLanguages({
+            whisperLanguage: 'korean',
+            lyrics: '오늘도 나는 너를 생각해 yeah baby tonight we are young',
+        })).toEqual({
+            languages: ['English'],
+            otherLanguages: ['Korean'],
+            rawLanguage: 'Korean',
+            source: 'whisper',
+        });
+
+        expect(resolveDetectedLanguages({
+            whisperLanguage: 'english',
+            lyrics: '오늘도 나는 너를 생각하며 노래해',
+        })).toEqual({
+            languages: [],
+            otherLanguages: ['Korean'],
+            rawLanguage: 'Korean',
+            source: 'whisper',
+        });
+
+        expect(resolveDetectedLanguages({
+            whisperLanguage: 'english',
+            lyrics: '오늘도 나는 너를 생각해 baby tonight we are young',
+        })).toEqual({
+            languages: ['English'],
+            otherLanguages: ['Korean'],
+            rawLanguage: 'English',
+            source: 'whisper',
+        });
+
+        expect(resolveDetectedLanguages({
+            whisperLanguage: 'spanish',
+            lyrics: 'Despacito quiero respirar tu cuello despacito',
+        })).toEqual({
+            languages: [],
+            otherLanguages: ['Spanish'],
+            rawLanguage: 'Spanish',
+            source: 'whisper',
+        });
+
+        expect(resolveDetectedLanguages({
+            whisperLanguage: 'malay',
+            lyrics: 'Aku selalu cinta dan rindu dalam hati bersama dirimu',
+        })).toEqual({
+            languages: ['Malay'],
+            otherLanguages: [],
+            rawLanguage: 'Malay',
+            source: 'whisper',
+        });
+    });
+
     test('hasSongLanguages and getSongPublishMissing accept otherLanguages as satisfying languages', () => {
         const baseSong = {
             title: 'Sakura Sky',

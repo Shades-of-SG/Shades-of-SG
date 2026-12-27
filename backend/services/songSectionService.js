@@ -33,7 +33,7 @@ function resolveDurationSecs(durationSecs, segments) {
 }
 
 function normalizeForComparison(value) {
-  return cleanText(value).toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()
+  return cleanText(value).normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{M}\p{N}]+/gu, ' ').trim()
 }
 
 function defaultLabel(type) {

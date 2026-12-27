@@ -112,3 +112,49 @@ test('creator pagination isolates ownership and retains unpublished status count
     expect(response.body.counts).toMatchObject({ DRAFT: 1, PUBLISHED: 14, total: 15 });
     expect(response.body.pagination).toMatchObject({ page: 1, limit: 4, totalItems: 1, totalPages: 1 });
 });
+
+test('public language facets and filters include otherLanguages for Japanese and mixed K-pop songs', async () => {
+    const jpSong = await Song.create({
+        artist: 'Aoi',
+        creatorId: creator.id,
+        languages: [],
+        otherLanguages: ['Japanese'],
+        moodTags: ['Hopeful'],
+        publishedDate: new Date(Date.UTC(2026, 1, 1)),
+        status: 'PUBLISHED',
+        theme: 'Anime',
+        title: 'Sakura Sky',
+    });
+    const kpopSong = await Song.create({
+        artist: 'Luna',
+        creatorId: creator.id,
+        languages: ['English'],
+        otherLanguages: ['Korean'],
+        moodTags: ['Energetic'],
+        publishedDate: new Date(Date.UTC(2026, 1, 2)),
+        status: 'PUBLISHED',
+        theme: 'Pop',
+        title: 'Neon Seoul',
+    });
+
+    try {
+        const listRes = await request(app).get('/api/songs?limit=50');
+        expect(listRes.status).toBe(200);
+        expect(listRes.body.facets.languages).toEqual(expect.arrayContaining(['English', 'Japanese', 'Korean', 'Malay']));
+
+        const jpRes = await request(app).get('/api/songs?language=Japanese&limit=50');
+        expect(jpRes.status).toBe(200);
+        expect(jpRes.body.items.map((song) => song.title)).toEqual(['Sakura Sky']);
+
+        const koRes = await request(app).get('/api/songs?language=Korean&limit=50');
+        expect(koRes.status).toBe(200);
+        expect(koRes.body.items.map((song) => song.title)).toEqual(['Neon Seoul']);
+
+        const enRes = await request(app).get('/api/songs?language=English&limit=50');
+        expect(enRes.status).toBe(200);
+        expect(enRes.body.items.map((song) => song.title)).toContain('Neon Seoul');
+    } finally {
+        await jpSong.destroy();
+        await kpopSong.destroy();
+    }
+});

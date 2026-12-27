@@ -181,4 +181,53 @@ describe('RhythmHub', () => {
     expect(within(clarity).getAllByText('Original pace')).toHaveLength(1)
     expect(within(clarityMedium).getByText('Original pace')).toBeInTheDocument()
   })
+
+  it('includes otherLanguages in language dropdown, filters, and card metadata', async () => {
+    getPublishedSongs.mockResolvedValueOnce([
+      ...songs,
+      {
+        artist: 'Aoi',
+        audioUrl: '/sakura.mp3',
+        coverImageUrl: '',
+        durationSecs: 180,
+        id: 'song-jp',
+        languages: [],
+        otherLanguages: ['Japanese'],
+        publishedDate: '2026-06-05',
+        rhythmDifficulties: [{ difficulty: 'MEDIUM', isOriginalPace: true, noteCount: 120, status: 'PUBLISHED' }],
+        theme: 'Anime',
+        title: 'Sakura Sky',
+      },
+      {
+        artist: 'Luna',
+        audioUrl: '/seoul.mp3',
+        coverImageUrl: '',
+        durationSecs: 190,
+        id: 'song-kpop',
+        languages: ['English'],
+        otherLanguages: ['Korean'],
+        publishedDate: '2026-06-06',
+        rhythmDifficulties: [{ difficulty: 'HARD', isOriginalPace: true, noteCount: 200, status: 'PUBLISHED' }],
+        theme: 'Pop',
+        title: 'Neon Seoul',
+      },
+    ])
+
+    renderHub()
+
+    const jpArticle = await screen.findByRole('article', { name: 'Sakura Sky' })
+    expect(within(jpArticle).getByText('Japanese')).toBeInTheDocument()
+    const kpopArticle = screen.getByRole('article', { name: 'Neon Seoul' })
+    expect(within(kpopArticle).getByText('English, Korean')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Filters' }))
+    const langSelect = screen.getByLabelText('Language')
+    expect(within(langSelect).getByRole('option', { name: 'Japanese' })).toBeInTheDocument()
+    expect(within(langSelect).getByRole('option', { name: 'Korean' })).toBeInTheDocument()
+
+    fireEvent.change(langSelect, { target: { value: 'Korean' } })
+    expect(screen.getByRole('article', { name: 'Neon Seoul' })).toBeInTheDocument()
+    expect(screen.queryByRole('article', { name: 'Sakura Sky' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('article', { name: 'Home Again' })).not.toBeInTheDocument()
+  })
 })

@@ -134,4 +134,39 @@ describe('blockSplitting utilities', () => {
     expect(left.text).toBe('hello world')
     expect(right.text).toBe('again today')
   })
+
+  it('splits and merges unspaced Japanese cleanly while keeping Korean spaces', () => {
+    const jpBlock = {
+      id: 'jp-1',
+      startTime: 0,
+      endTime: 6,
+      text: '君の名は今日も風の中で',
+    }
+    const jpInfo = getBlockWords(jpBlock)
+    expect(jpInfo.exact).toBe(false)
+    expect(jpInfo.words.map((w) => w.word)).toEqual(['君', 'の', '名', 'は', '今', '日', 'も', '風', 'の', '中', 'で'])
+
+    const [jpLeft, jpRight] = splitBlockAtWordIndex(jpBlock, 3)
+    expect(jpLeft.text).toBe('君の名は')
+    expect(jpRight.text).toBe('今日も風の中で')
+    expect(mergeAdjacentBlocks(jpLeft, jpRight).text).toBe('君の名は今日も風の中で')
+
+    const jpTypo = updateBlockTextPreservingWords({
+      ...jpBlock,
+      words: jpInfo.words,
+    }, '君の名が今日も風の中で')
+    expect(jpTypo.words).toHaveLength(11)
+    expect(jpTypo.words[3].word).toBe('が')
+
+    const koBlock = {
+      id: 'ko-1',
+      startTime: 0,
+      endTime: 4,
+      text: '오늘도 나는 너를 생각해',
+    }
+    const [koLeft, koRight] = splitBlockAtWordIndex(koBlock, 1)
+    expect(koLeft.text).toBe('오늘도 나는')
+    expect(koRight.text).toBe('너를 생각해')
+    expect(mergeAdjacentBlocks(koLeft, koRight).text).toBe('오늘도 나는 너를 생각해')
+  })
 })

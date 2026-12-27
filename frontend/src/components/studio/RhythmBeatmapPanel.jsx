@@ -24,10 +24,10 @@ function formatSourceLabel(source) {
 }
 
 const KINETIC_VIBES = [
-  { key: 'auto', label: 'Auto (AI Picks)', description: 'Blends styles to match song energy' },
-  { key: 'minimal_tiktok', label: 'Minimal TikTok', description: 'Tall condensed build-ups & drop flashes' },
-  { key: 'hero_3d_edit', label: '3D Metallic Edit', description: 'Giant translucent 3D words & glass shatter' },
-  { key: 'nightcore_glow', label: 'Nightcore Glow', description: 'Neon bursts, glitch hits & floating embers' },
+  { key: 'auto', label: 'Auto (AI Director)', description: 'Adapts cuts, chrome slams & pacing to the track' },
+  { key: 'minimal_tiktok', label: 'Clean Masked Edit', description: 'Editorial masked reveals, focus pulls & exposure hits' },
+  { key: 'hero_3d_edit', label: 'Chrome & Impact Edit', description: 'Liquid chrome slams, Z-zooms & refractive glass bursts' },
+  { key: 'nightcore_glow', label: 'Hyper Motion Edit', description: 'Rapid kinetic slices, anamorphic flares & bokeh embers' },
 ]
 
 const VIBE_LABELS = Object.fromEntries(KINETIC_VIBES.map((item) => [item.key, item.label]))
@@ -175,7 +175,7 @@ export default function RhythmBeatmapPanel({ songId, songStatus = 'DRAFT', token
         <div className="studio-kinetic-section__header">
           <div>
             <h3 id="kinetic-lyric-fx-title">Kinetic Lyric FX</h3>
-            <p>Choreograph osu! &amp; TikTok-style lyrics and effects behind the rhythm lanes.</p>
+            <p>Choreograph modern kinetic lyric edits &amp; optical effects behind the stage.</p>
           </div>
           <button
             className="studio-button studio-button--secondary"

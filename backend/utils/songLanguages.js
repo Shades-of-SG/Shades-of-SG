@@ -2,6 +2,11 @@ const { isInstrumentalPlaceholderText } = require('./sceneBlocks');
 
 const STANDARD_LANGUAGES = ['English', 'Chinese', 'Malay', 'Tamil'];
 
+const NON_LATIN_LANGUAGES = new Set([
+    'Chinese', 'Tamil', 'Cantonese', 'Hokkien', 'Japanese', 'Korean',
+    'Hindi', 'Thai', 'Arabic', 'Russian',
+]);
+
 const STANDARD_LANGUAGE_ALIASES = {
     en: 'English',
     eng: 'English',
@@ -143,10 +148,20 @@ function cleanLyricsForDetection(rawLyrics) {
     return withoutTags;
 }
 
-function detectLanguagesFromLyrics(rawLyrics) {
+function analyzeLyricsScripts(rawLyrics) {
     const cleaned = cleanLyricsForDetection(rawLyrics);
     if (!cleaned) {
-        return { languages: [], otherLanguages: [], detected: false };
+        return {
+            languages: [],
+            otherLanguages: [],
+            detected: false,
+            kanaCount: 0,
+            hanCount: 0,
+            hangulCount: 0,
+            tamilCount: 0,
+            latinCharCount: 0,
+            totalScriptChars: 0,
+        };
     }
 
     const kanaCount = countMatches(cleaned, KANA_REGEX);
@@ -157,7 +172,17 @@ function detectLanguagesFromLyrics(rawLyrics) {
     const totalScriptChars = kanaCount + hanCount + hangulCount + tamilCount + latinCharCount;
 
     if (totalScriptChars === 0) {
-        return { languages: [], otherLanguages: [], detected: false };
+        return {
+            languages: [],
+            otherLanguages: [],
+            detected: false,
+            kanaCount,
+            hanCount,
+            hangulCount,
+            tamilCount,
+            latinCharCount,
+            totalScriptChars,
+        };
     }
 
     const languages = [];
@@ -208,26 +233,73 @@ function detectLanguagesFromLyrics(rawLyrics) {
         languages,
         otherLanguages,
         detected: languages.length > 0 || otherLanguages.length > 0,
+        kanaCount,
+        hanCount,
+        hangulCount,
+        tamilCount,
+        latinCharCount,
+        totalScriptChars,
     };
+}
+
+function detectLanguagesFromLyrics(rawLyrics) {
+    const { languages, otherLanguages, detected } = analyzeLyricsScripts(rawLyrics);
+    return { languages, otherLanguages, detected };
+}
+
+function mergeMappedWithLyrics(mapped, lyrics) {
+    const cleanedLyrics = cleanLyricsForDetection(lyrics);
+    if (!cleanedLyrics) {
+        return {
+            languages: [...mapped.languages],
+            otherLanguages: [...mapped.otherLanguages],
+            rawLanguage: mapped.label,
+        };
+    }
+
+    const lyricsInfo = analyzeLyricsScripts(cleanedLyrics);
+    const nonLatinFromLyricsStd = lyricsInfo.languages.filter((lang) => NON_LATIN_LANGUAGES.has(lang));
+    const nonLatinFromLyricsOther = lyricsInfo.otherLanguages.filter((lang) => NON_LATIN_LANGUAGES.has(lang));
+    const hasNonLatinInLyrics = nonLatinFromLyricsStd.length > 0 || nonLatinFromLyricsOther.length > 0;
+
+    let languages = [...mapped.languages];
+    let otherLanguages = [...mapped.otherLanguages];
+    let rawLanguage = mapped.label;
+
+    if (mapped.label === 'Chinese' && lyricsInfo.kanaCount >= 3) {
+        languages = languages.filter((lang) => lang !== 'Chinese');
+        if (!otherLanguages.includes('Japanese')) otherLanguages.push('Japanese');
+        rawLanguage = 'Japanese';
+    }
+
+    if (mapped.label === 'English' && hasNonLatinInLyrics && !lyricsInfo.languages.includes('English')) {
+        languages = languages.filter((lang) => lang !== 'English');
+        rawLanguage = nonLatinFromLyricsStd[0] || nonLatinFromLyricsOther[0] || rawLanguage;
+    }
+
+    for (const lang of nonLatinFromLyricsStd) {
+        if (lang === 'Chinese' && rawLanguage === 'Japanese') continue;
+        if (!languages.includes(lang)) languages.push(lang);
+    }
+    for (const lang of nonLatinFromLyricsOther) {
+        if (!otherLanguages.includes(lang)) otherLanguages.push(lang);
+    }
+
+    if (NON_LATIN_LANGUAGES.has(rawLanguage) && lyricsInfo.languages.includes('English')) {
+        if (!languages.includes('English')) languages.push('English');
+    }
+
+    return { languages, otherLanguages, rawLanguage };
 }
 
 function resolveDetectedLanguages({ whisperLanguage, lyrics, fallbackToEnglish = false } = {}) {
     const mapped = mapLanguageLabel(whisperLanguage);
     if (mapped.languages.length > 0 || mapped.otherLanguages.length > 0) {
-        const cleanedLyrics = cleanLyricsForDetection(lyrics);
-        if (mapped.label === 'Chinese' && cleanedLyrics && countMatches(cleanedLyrics, KANA_REGEX) >= 3) {
-            return {
-                languages: [],
-                otherLanguages: ['Japanese'],
-                rawLanguage: 'Japanese',
-                source: 'whisper',
-            };
-        }
-
+        const merged = mergeMappedWithLyrics(mapped, lyrics);
         return {
-            languages: mapped.languages,
-            otherLanguages: mapped.otherLanguages,
-            rawLanguage: mapped.label,
+            languages: merged.languages,
+            otherLanguages: merged.otherLanguages,
+            rawLanguage: merged.rawLanguage,
             source: 'whisper',
         };
     }

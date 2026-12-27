@@ -117,16 +117,7 @@ describe('buildHookAwareSceneBlocks', () => {
 })
 
 describe('normalizeCacheKey helper logic', () => {
-  const normalizeCacheKey = (str) => {
-    if (!str || typeof str !== 'string') return ''
-    return str
-      .toLowerCase()
-      .replace(/\[.*?\]/g, '')
-      .replace(/[\r\n]+/g, ' ')
-      .replace(/[^a-z0-9\s]/g, '')
-      .replace(/\s+/g, ' ')
-      .trim()
-  }
+  const { normalizeCacheKey } = require('../services/frameGenerator')
 
   it('normalizes lyrics by stripping section headers, line breaks, punctuation, and extra whitespace', () => {
     const chorus1 = '[Chorus]\nStand Up For Singapore, Do Your Best!'
@@ -135,6 +126,19 @@ describe('normalizeCacheKey helper logic', () => {
     expect(normalizeCacheKey(chorus1)).toBe('stand up for singapore do your best')
     expect(normalizeCacheKey(chorus2)).toBe('stand up for singapore do your best')
     expect(normalizeCacheKey(chorus1)).toBe(normalizeCacheKey(chorus2))
+  })
+
+  it('keeps distinct mixed-language K-pop/J-pop lyrics separate and preserves pure non-Latin choruses', () => {
+    const kpop1 = '오늘도 나는 너를 생각해 yeah'
+    const kpop2 = '어둠 속에서 별을 바라봐 yeah'
+    expect(normalizeCacheKey(kpop1)).not.toBe(normalizeCacheKey(kpop2))
+    expect(normalizeCacheKey(kpop1)).toBe('오늘도 나는 너를 생각해 yeah')
+
+    expect(normalizeCacheKey('[Chorus]\n君の名は今日も風の中で！')).toBe('君の名は今日も風の中で')
+    expect(normalizeCacheKey('君の名は今日も風の中で')).toBe('君の名は今日も風の中で')
+    expect(normalizeCacheKey('오늘도 나는 너를 생각해')).toBe('오늘도 나는 너를 생각해')
+    expect(normalizeCacheKey('我们一起唱着歌！')).toBe('我们一起唱着歌')
+    expect(normalizeCacheKey('வானம் முழுவதும் வெளிச்சம்')).toBe('வானம் முழுவதும் வெளிச்சம்')
   })
 
   it('handles empty or non-string inputs safely', () => {

@@ -111,6 +111,30 @@ function normalizeTimedWords(rawWords, maxDurationSecs = null) {
         .filter(Boolean);
 }
 
+const HAN_KANA_RE = /[\u3040-\u30ff\u4e00-\u9fff]/;
+const CJK_NO_SPACE_CHAR_RE = /[\u3000-\u303f\u3040-\u30ff\u4e00-\u9fff\uff00-\uffef]/;
+
+function joinLyricTokens(tokens) {
+    if (!Array.isArray(tokens) || tokens.length === 0) return '';
+    let result = '';
+    for (const raw of tokens) {
+        const token = String(raw || '').trim();
+        if (!token) continue;
+        if (!result) {
+            result = token;
+            continue;
+        }
+        const prevChar = result[result.length - 1];
+        const nextChar = token[0];
+        if (CJK_NO_SPACE_CHAR_RE.test(prevChar) && CJK_NO_SPACE_CHAR_RE.test(nextChar)) {
+            result += token;
+        } else {
+            result += ` ${token}`;
+        }
+    }
+    return result.replace(/\s+([.,!?;:])/g, '$1').trim();
+}
+
 function expandSegmentsToTimedWords(rawSegments, maxDurationSecs = null) {
     if (!Array.isArray(rawSegments) || rawSegments.length === 0) return [];
 
@@ -121,7 +145,20 @@ function expandSegmentsToTimedWords(rawSegments, maxDurationSecs = null) {
         const text = String(seg?.text ?? seg?.lyrics ?? '').trim();
         if (!text) continue;
 
-        const words = text.split(/\s+/).filter(Boolean);
+        let words;
+        if (!/\s/.test(text) && HAN_KANA_RE.test(text)) {
+            const chars = Array.from(text).filter((ch) => ch.trim().length > 0);
+            if (chars.length <= 4) {
+                words = chars;
+            } else {
+                words = [];
+                for (let c = 0; c < chars.length; c += 2) {
+                    words.push(chars.slice(c, c + 2).join(''));
+                }
+            }
+        } else {
+            words = text.split(/\s+/).filter(Boolean);
+        }
         if (words.length === 0) continue;
 
         let start = Math.max(0, Number(seg?.start ?? seg?.startTime) || 0);
@@ -133,7 +170,7 @@ function expandSegmentsToTimedWords(rawSegments, maxDurationSecs = null) {
         end = Math.max(start, end);
 
         const totalDuration = end - start;
-        const weights = words.map((w) => Math.max(1, w.length));
+        const weights = words.map((w) => Math.max(1, Array.from(w).length));
         const totalWeight = weights.reduce((sum, w) => sum + w, 0);
 
         let cursorWeight = 0;
@@ -317,10 +354,7 @@ function normalizeLyricLineText(text, { properNounIndices = null } = {}) {
     const trimmed = String(text || '').trim();
     if (!trimmed || isPlaceholderLyric(trimmed)) return trimmed;
     const tokens = trimmed.split(/\s+/).filter(Boolean);
-    return normalizeLyricBlockWords(tokens, { properNounIndices })
-        .join(' ')
-        .replace(/\s+([.,!?;:])/g, '$1')
-        .trim();
+    return joinLyricTokens(normalizeLyricBlockWords(tokens, { properNounIndices }));
 }
 
 function extractProperNounWordIndices(parsed, wordCount) {
@@ -356,7 +390,7 @@ function buildBlockFromWordSlice(wordSlice, maxDurationSecs = null, { properNoun
         const wEnd = Math.max(wStart, maxEndCap !== null ? Math.min(wEndRaw, maxEndCap) : wEndRaw);
         return { word: w.word, start: wStart, end: wEnd };
     });
-    const text = casedSlice.map((w) => w.word).join(' ').replace(/\s+([.,!?;:])/g, '$1').trim();
+    const text = joinLyricTokens(casedSlice.map((w) => w.word));
     return { start, end, text, words };
 }
 
@@ -385,12 +419,12 @@ async function refineWordsIntoSemanticBlocks(words, { maxDurationSecs = null, cl
     }
 
     const windows = chunkWordsForAi(normalizedWords);
-    const system = `You are a music video lyric subtitle editor specializing in natural English phrasing.
+    const system = `You are a music video lyric subtitle editor specializing in natural phrasing for English, Japanese, Korean, Chinese, Malay, Tamil, and mixed-language lyrics.
 Partition the supplied numbered lyric words (indices 0 to N-1) into clean, readable subtitle caption blocks.
 
 RULES:
-1. Break ONLY at natural grammatical, lyrical, or vocal phrase boundaries (sentences, clauses, breath/pause markers, repeated refrains).
-2. Aim for 3 to 7 words per caption block (short, punchy single-clause lines like "you're feeling kind of down" followed by "from all of this emotions" rather than merging two clauses into 10+ words; hard maximum: 10 words unless a single indivisible phrase requires up to 12).
+1. Break ONLY at natural grammatical, lyrical, or vocal phrase boundaries (sentences, clauses, breath/pause markers, repeated refrains). Do NOT cut mid-word in Japanese, Chinese, Korean, or any other language; group character-level or chunked CJK tokens into readable phrases.
+2. Aim for 3 to 7 words per caption block (short, punchy single-clause lines like "you're feeling kind of down" followed by "from all of this emotions" rather than merging two clauses into 10+ words; hard maximum: 10 words unless a single indivisible phrase requires up to 12; for CJK/Japanese/Chinese chunked tokens, prefer roughly 6-14 characters per block where natural).
 3. NEVER strand a dangling subject, verb, article, preposition, or modifier at the end of a block when the rest of its phrase immediately follows (for example, do NOT end a line with "I stop", "your", "what a", "the", "a", "in", "to", "keeping", or "of"). Keep "I stop living in your thoughts" together or break cleanly after a complete clause like "what a sick emotion".
 4. Preserve every word in order with exact contiguous full coverage from 0 to N-1: blocks[0].startWord === 0, blocks[k].startWord === blocks[k-1].endWord + 1, and blocks[last].endWord === N-1.
 5. Also return "properNounWords": an array of integer word indices (0 to N-1) ONLY for genuine proper nouns (people, places, nationalities, brands, deities, days/months, e.g., Singapore, Merlion, Changi, Tuesday) or genuine acronyms/initialisms (e.g., SG, HDB, MRT, DJ, VIP, NYC). Do NOT include ordinary common words just because Whisper capitalized them (like "My", "Start", "The", "Eternity", "Break", "And"), and do NOT include "I" or its contractions (those are handled automatically). Return [] if there are none.
@@ -584,12 +618,13 @@ function splitLongFallbackSegment(seg, maxDurationSecs = null) {
     });
 }
 
-const WHISPER_BOILERPLATE_PATTERN = /^(?:thanks?(?:\s+you)?\s+for\s+watching|please\s+subscribe|like\s+and\s+subscribe|subscribe\s+to\s+(?:my|our|the)\s+channel|subtitles?\s+by\b.*|captions?\s+by\b.*|transcribed\s+by\b.*|amara\.org\b.*)$/i;
+const WHISPER_BOILERPLATE_PATTERN = /^(?:thanks?(?:\s+you)?\s+for\s+watching|please\s+subscribe|like\s+and\s+subscribe|subscribe\s+to\s+(?:my|our|the)\s+channel|subtitles?\s+by\b.*|captions?\s+by\b.*|transcribed\s+by\b.*|amara\.org\b.*|ご視聴ありがとうございました|チャンネル登録.*|字幕作成.*|시청해\s*주셔서\s*감사합니다|구독과\s*좋아요.*|mbc\s*뉴스.*|자막\s*제공.*|感谢观看|感謝觀看|请订阅.*|請訂閱.*|字幕由.*)$/i;
 
 function isBoilerplateText(text) {
     const cleaned = String(text || '')
+        .normalize('NFKC')
         .trim()
-        .replace(/^[^a-z0-9]+|[^a-z0-9]+$/gi, '');
+        .replace(/^[^\p{L}\p{M}\p{N}]+|[^\p{L}\p{M}\p{N}]+$/gu, '');
     if (!cleaned) return false;
     return WHISPER_BOILERPLATE_PATTERN.test(cleaned);
 }
@@ -929,10 +964,11 @@ function groupLinesIntoStanzas(lines) {
 
 function normalizeWordsKey(str) {
     return String(str || '')
+        .normalize('NFKC')
         .toLowerCase()
         .replace(/\[.*?\]/g, '')
         .replace(/[\r\n]+/g, ' ')
-        .replace(/[^a-z0-9\s]/g, '')
+        .replace(/[^\p{L}\p{M}\p{N}\s]/gu, '')
         .replace(/\s+/g, ' ')
         .trim();
 }
@@ -1067,6 +1103,7 @@ module.exports = {
     getTranscriptionConfigStatus,
     MAX_TRANSCRIPTION_BYTES,
     isPromptEcho,
+    joinLyricTokens,
     normalizeLyricBlockWords,
     normalizeLyricLineText,
     normalizeLyricWordCasing,

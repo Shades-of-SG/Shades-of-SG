@@ -65,6 +65,7 @@ describe('RhythmKineticStage', () => {
     vi.stubGlobal('cancelAnimationFrame', vi.fn())
     vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
       arc: vi.fn(), beginPath: vi.fn(), clearRect: vi.fn(), closePath: vi.fn(),
+      createLinearGradient: () => ({ addColorStop: vi.fn() }),
       createRadialGradient: () => ({ addColorStop: vi.fn() }),
       ellipse: vi.fn(), fill: vi.fn(), fillRect: vi.fn(), lineTo: vi.fn(),
       moveTo: vi.fn(), restore: vi.fn(), rotate: vi.fn(), save: vi.fn(),
@@ -86,8 +87,8 @@ describe('RhythmKineticStage', () => {
     })
   }
 
-  it('renders phrase_build cumulative words, hero_3d data-text chunks, and Holobox anchor', () => {
-    const audioTimeRef = { current: 1500 }
+  it('renders phrase_build cumulative words, hero_3d data-text chunks, cue intensity, and Holobox anchor', () => {
+    const audioTimeRef = { current: 500 }
     const { container } = render(
       <RhythmKineticStage
         audioTimeRef={audioTimeRef}
@@ -99,8 +100,13 @@ describe('RhythmKineticStage', () => {
       />,
     )
 
+    const outerStage = container.querySelector('[data-testid="rhythm-kinetic-stage"]')
+    expect(outerStage).toHaveAttribute('data-cue-intensity', 'idle')
+
+    audioTimeRef.current = 1500
     flushFrame()
     const stage = container.querySelector('.rhythm-kinetic-lyrics')
+    expect(outerStage).toHaveAttribute('data-cue-intensity', 'phrase')
     expect(stage).toHaveAttribute('data-anchor', 'holobox')
     expect(stage).toHaveAttribute('data-mode', 'phrase_build')
     expect(stage.textContent).toContain('the')
@@ -109,10 +115,21 @@ describe('RhythmKineticStage', () => {
 
     audioTimeRef.current = 3800
     flushFrame()
+    expect(outerStage).toHaveAttribute('data-cue-intensity', 'hero')
     expect(stage).toHaveAttribute('data-mode', 'hero_3d')
+    expect(stage.querySelector('.rk-hero-3d')).toHaveClass('is-long-word')
     const chunks = stage.querySelectorAll('.rk-hero-3d__chunk')
     expect(chunks.length).toBe(2)
     expect(chunks[0].getAttribute('data-text') + chunks[1].getAttribute('data-text')).toBe('RELENTLESSLY')
+
+    audioTimeRef.current = 6050
+    flushFrame()
+    expect(outerStage).toHaveAttribute('data-cue-intensity', 'hero')
+    expect(stage).toHaveAttribute('data-mode', 'glitch_cut')
+    const glitchEl = stage.querySelector('.rk-glitch-cut')
+    expect(glitchEl).toHaveAttribute('data-text', 'DROP')
+    expect(glitchEl.querySelector('.rk-glitch-cut__beam')).toBeInTheDocument()
+    expect(glitchEl.textContent).toBe('DROP')
   })
 
   it('downgrades glitch_cut and suppresses invert_flash and camera_punch in subtle mode', () => {

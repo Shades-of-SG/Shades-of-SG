@@ -5,6 +5,7 @@
 const { normalizeBeatmap, parseAndNormalizeBeatmap } = require('../services/beatmapValidator')
 const { generateFallbackBeatmap } = require('../services/fallbackBeatmapGenerator')
 const {
+  assignMusicalLanes,
   buildOriginalBeatmap,
   classifyOriginalDifficulty,
   generateBeatmap,
@@ -120,4 +121,125 @@ test('missing audioUrl falls back gracefully across all difficulties', async () 
   expect(generated.beatmap.notes.length).toBeGreaterThan(0)
   const lastNoteMs = Math.max(...generated.beatmap.notes.map((note) => note.endMs || note.startMs))
   expect(lastNoteMs).toBeGreaterThanOrEqual(27000)
+})
+
+function makeCustomCentroidAnalysis({ bpm = 138.6, durationMs = 60000, centroidFn }) {
+  const beatMs = 60000 / bpm
+  const stepMs = beatMs * 0.5
+  const onsets = []
+  let idx = 0
+  for (let t = 500; t < durationMs - 500; t += stepMs) {
+    const isWhole = idx % 2 === 0
+    const isDown = idx % 4 === 0
+    const centroid = centroidFn(idx)
+    onsets.push({
+      timeMs: Math.round(t),
+      rawTimeMs: Math.round(t),
+      strength: isDown ? 0.9 : (isWhole ? 0.68 : 0.44),
+      energy: 0.72,
+      centroid,
+      dominantBand: isDown ? 'low' : 'mid',
+      gridRank: isDown ? 0 : (isWhole ? 1 : 2),
+      isBigImpact: isDown && idx % 8 === 0,
+      sustainMs: 0,
+    })
+    idx += 1
+  }
+  const energyContour = []
+  for (let t = 0; t < durationMs; t += 500) {
+    const approxIdx = Math.max(0, Math.round((t - 500) / stepMs))
+    energyContour.push({
+      timeMs: t,
+      endMs: Math.min(durationMs, t + 500),
+      energy: 0.72,
+      centroid: centroidFn(approxIdx),
+    })
+  }
+  return {
+    durationMs,
+    bpm,
+    beatOffsetMs: Math.round(500 % beatMs),
+    downbeatParity: 0,
+    onsets,
+    energyContour,
+    p90Rms: 0.2,
+  }
+}
+
+function laneCounts(notes) {
+  const counts = [0, 0, 0, 0]
+  for (const note of notes) counts[note.lane] += 1
+  return counts
+}
+
+test('balances lanes across D/F/J/K for skewed real-music centroids without Easy F/J trap or 3-lane jumps', async () => {
+  const skewed = makeCustomCentroidAnalysis({
+    bpm: 138.6,
+    durationMs: 60000,
+    centroidFn: (idx) => 0.64 + 0.05 * Math.sin(idx * 0.65) + 0.03 * Math.cos(idx * 1.7),
+  })
+  const song = { id: 'skewed-pop', title: 'Skewed Pop', durationSecs: 60, audioUrl: 'https://example.com/pop.mp3' }
+
+  const original = buildOriginalBeatmap(skewed, song)
+  const origCounts = laneCounts(original.notes)
+  const origTotal = original.notes.length
+  for (const count of origCounts) expect(count / origTotal).toBeGreaterThanOrEqual(0.12)
+  expect((origCounts[2] + origCounts[3]) / origTotal).toBeLessThanOrEqual(0.65)
+
+  const suite = await generateBeatmapSuite(song, { analyzeSongAudio: async () => skewed })
+  for (const difficulty of ['EASY', 'MEDIUM', 'HARD']) {
+    const notes = suite.beatmaps[difficulty].notes
+    const counts = laneCounts(notes)
+    const total = notes.length
+    for (const count of counts) expect(count / total).toBeGreaterThanOrEqual(0.12)
+    expect((counts[2] + counts[3]) / total).toBeLessThanOrEqual(0.65)
+  }
+
+  const easyNotes = suite.beatmaps.EASY.notes
+  const easyCounts = laneCounts(easyNotes)
+  expect((easyCounts[1] + easyCounts[2]) / easyNotes.length).toBeLessThanOrEqual(0.65)
+  for (let i = 1; i < easyNotes.length; i += 1) {
+    expect(Math.abs(easyNotes[i].lane - easyNotes[i - 1].lane)).toBeLessThan(3)
+  }
+})
+
+test('alternates left and right phrases cleanly even for flat-centroid audio', async () => {
+  const flat = makeCustomCentroidAnalysis({
+    bpm: 128,
+    durationMs: 60000,
+    centroidFn: () => 0.65,
+  })
+  const song = { id: 'flat-audio', title: 'Flat Audio', durationSecs: 60, audioUrl: 'https://example.com/flat.mp3' }
+
+  const original = buildOriginalBeatmap(flat, song)
+  const origCounts = laneCounts(original.notes)
+  for (const count of origCounts) expect(count / original.notes.length).toBeGreaterThanOrEqual(0.15)
+
+  const suite = await generateBeatmapSuite(song, { analyzeSongAudio: async () => flat })
+  for (const difficulty of ['EASY', 'MEDIUM', 'HARD']) {
+    const notes = suite.beatmaps[difficulty].notes
+    const counts = laneCounts(notes)
+    for (const count of counts) expect(count / notes.length).toBeGreaterThanOrEqual(0.15)
+  }
+})
+
+test('steps upward on rising pitch contour and downward on falling pitch contour within a phrase', () => {
+  const beatMs = 600
+  const risingEvents = [0.1, 0.3, 0.5, 0.7, 0.7, 0.5, 0.3, 0.1, 0.9].map((centroid, idx) => ({
+    timeMs: idx * beatMs,
+    centroid,
+  }))
+  const risingLaned = assignMusicalLanes(risingEvents, beatMs, { mode: 'medium', beatOffsetMs: 0, downbeatParity: 0 })
+  expect(risingLaned[1].lane).toBeGreaterThan(risingLaned[0].lane)
+  expect(risingLaned[2].lane).toBeGreaterThan(risingLaned[1].lane)
+  expect(risingLaned[3].lane).toBeGreaterThan(risingLaned[2].lane)
+
+  const fallingEvents = [0.9, 0.7, 0.5, 0.3, 0.3, 0.5, 0.7, 0.9, 0.1].map((centroid, idx) => ({
+    timeMs: idx * beatMs,
+    centroid,
+  }))
+  const fallingLaned = assignMusicalLanes(fallingEvents, beatMs, { mode: 'medium', beatOffsetMs: 0, downbeatParity: 0 })
+  expect(fallingLaned[1].lane).toBeLessThan(fallingLaned[0].lane)
+  expect(fallingLaned[2].lane).toBeLessThan(fallingLaned[1].lane)
+  expect(fallingLaned[3].lane).toBeLessThan(fallingLaned[2].lane)
 })

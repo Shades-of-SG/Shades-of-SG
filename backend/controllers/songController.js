@@ -164,11 +164,22 @@ async function publicSongFacets() {
     const base = "status = 'PUBLISHED' AND creator_id IS NOT NULL AND title <> 'Beatmap Song'";
     const themesQuery = `SELECT DISTINCT theme AS value FROM songs WHERE ${base} AND theme IS NOT NULL AND theme <> '' ORDER BY value`;
     const jsonQuery = (column) => sequelize.getDialect() === 'postgres'
-        ? `SELECT DISTINCT entries.value FROM songs, jsonb_array_elements_text(${column}::jsonb) AS entries(value) WHERE ${base} ORDER BY entries.value`
-        : `SELECT DISTINCT json_each.value AS value FROM songs, json_each(songs.${column}) WHERE ${base} ORDER BY value`;
+        ? `SELECT DISTINCT entries.value FROM songs, jsonb_array_elements_text(COALESCE(${column}::jsonb, '[]'::jsonb)) AS entries(value) WHERE ${base} ORDER BY entries.value`
+        : `SELECT DISTINCT json_each.value AS value FROM songs, json_each(COALESCE(songs.${column}, '[]')) WHERE ${base} ORDER BY value`;
+    const languagesQuery = sequelize.getDialect() === 'postgres'
+        ? `SELECT DISTINCT value FROM (
+            SELECT jsonb_array_elements_text(COALESCE(languages::jsonb, '[]'::jsonb)) AS value FROM songs WHERE ${base}
+            UNION
+            SELECT jsonb_array_elements_text(COALESCE(other_languages::jsonb, '[]'::jsonb)) AS value FROM songs WHERE ${base}
+        ) AS all_languages WHERE value IS NOT NULL AND value <> '' ORDER BY value`
+        : `SELECT DISTINCT value FROM (
+            SELECT json_each.value AS value FROM songs, json_each(COALESCE(songs.languages, '[]')) WHERE ${base}
+            UNION
+            SELECT json_each.value AS value FROM songs, json_each(COALESCE(songs.other_languages, '[]')) WHERE ${base}
+        ) WHERE value IS NOT NULL AND value <> '' ORDER BY value`;
     const [themes, languages, moods] = await Promise.all([
         sequelize.query(themesQuery, { type: QueryTypes.SELECT }),
-        sequelize.query(jsonQuery('languages'), { type: QueryTypes.SELECT }),
+        sequelize.query(languagesQuery, { type: QueryTypes.SELECT }),
         sequelize.query(jsonQuery('mood_tags'), { type: QueryTypes.SELECT }),
     ]);
     return {
@@ -203,17 +214,22 @@ async function listPublicSongs(req, res, next) {
             if (sequelize.getDialect() === 'postgres') {
                 return {
                     [Op.or]: values.map((value) => sequelize.literal(
-                        `"Song"."${column}"::jsonb @> ${sequelize.escape(JSON.stringify([value]))}::jsonb`
+                        `COALESCE("Song"."${column}"::jsonb, '[]'::jsonb) @> ${sequelize.escape(JSON.stringify([value]))}::jsonb`
                     )),
                 };
             }
             const escaped = values.map((value) => sequelize.escape(String(value).toLowerCase()));
-            return sequelize.literal(`EXISTS (SELECT 1 FROM json_each(Song.${column}) WHERE lower(json_each.value) IN (${escaped.join(',')}))`);
+            return sequelize.literal(`EXISTS (SELECT 1 FROM json_each(COALESCE(Song.${column}, '[]')) WHERE lower(json_each.value) IN (${escaped.join(',')}))`);
         };
         const languages = parseMultiValue(req.query.language);
         const moods = parseMultiValue(req.query.mood);
         const extraConditions = [
-            jsonContainsAny('languages', languages),
+            languages.length ? {
+                [Op.or]: [
+                    jsonContainsAny('languages', languages),
+                    jsonContainsAny('other_languages', languages),
+                ],
+            } : null,
             jsonContainsAny('mood_tags', moods),
         ].filter(Boolean);
         const difficulty = String(req.query.difficulty || '').toUpperCase();

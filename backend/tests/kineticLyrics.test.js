@@ -77,6 +77,9 @@ describe('kineticLyricsGenerator', () => {
     expect(tokenizeLineText('why are you my clarity')).toEqual(['why', 'are', 'you', 'my', 'clarity'])
     expect(tokenizeLineText('星河璀璨')).toEqual(['星', '河', '璀', '璨'])
     expect(tokenizeLineText('我们一起唱着歌吧')).toEqual(['我们', '一起', '唱着', '歌吧'])
+    expect(tokenizeLineText('君の名は今日も baby tonight')).toEqual(['君の', '名は', '今日', 'も', 'baby', 'tonight'])
+    expect(tokenizeLineText('愛してる baby')).toEqual(['愛してる', 'baby'])
+    expect(tokenizeLineText('오늘도 나는 너를 생각해 yeah')).toEqual(['오늘도', '나는', '너를', '생각해', 'yeah'])
   })
 
   test('extractVocalLines preserves Whisper words and interpolates CJK/line-only segments', () => {

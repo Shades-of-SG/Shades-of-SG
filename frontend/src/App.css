@@ -3743,6 +3743,12 @@ a.rw-discussion-author:hover strong { color: #7040db; text-decoration: underline
   z-index: 0;
 }
 
+@media (prefers-reduced-motion: no-preference) {
+  .rhythm-background-video {
+    filter: var(--stage-filter, none);
+  }
+}
+
 .rhythm-background-frames {
   background: #050412;
   overflow: hidden;
@@ -4227,8 +4233,14 @@ h1 {
   padding: 4px;
 }
 
+.length-options,
 .lyric-fx-options {
   grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.length-options button {
+  padding-inline: 4px;
+  white-space: nowrap;
 }
 
 .background-options button {

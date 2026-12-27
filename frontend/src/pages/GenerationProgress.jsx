@@ -196,10 +196,11 @@ function SceneBlockEditor({ scenes: initialScenes, segments: initialSegments, so
   const normalizeKey = (str) => {
     if (!str || typeof str !== 'string') return ''
     return str
+      .normalize('NFKC')
       .toLowerCase()
       .replace(/\[.*?\]/g, '')       // Remove bracketed headers like [Chorus] or [Music]
       .replace(/[\r\n]+/g, ' ')
-      .replace(/[^a-z0-9\s]/g, '')   // Strip all punctuation and unicode symbols/emojis
+      .replace(/[^\p{L}\p{M}\p{N}\s]/gu, '') // Strip punctuation while preserving Unicode scripts
       .replace(/\s+/g, ' ')          // Collapse whitespace
       .trim()
   }

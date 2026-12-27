@@ -18,6 +18,18 @@ const WHISPER_BOILERPLATE_PHRASES = [
     /^captions?\s+by\b/i,
     /^transcribed\s+by\b/i,
     /^amara\s*org\b/i,
+    /^ご視聴ありがとうございました$/i,
+    /^チャンネル登録/i,
+    /^字幕作成/i,
+    /^시청해\s*주셔서\s*감사합니다$/i,
+    /^구독과\s*좋아요/i,
+    /^mbc\s*뉴스/i,
+    /^자막\s*제공/i,
+    /^感谢观看$/i,
+    /^感謝觀看$/i,
+    /^请订阅/i,
+    /^請訂閱/i,
+    /^字幕由/i,
 ];
 
 const EQUIVALENCE_GROUPS = [
@@ -69,16 +81,18 @@ function stripLrcTimestamps(line) {
 
 function normalizeTokenForMatch(token) {
     const cleaned = String(token || '')
+        .normalize('NFC')
         .toLowerCase()
         .replace(/[’‘]/g, "'")
-        .replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '');
-    return cleaned.replace(/[^\p{L}\p{N}]/gu, '');
+        .replace(/^[^\p{L}\p{M}\p{N}]+|[^\p{L}\p{M}\p{N}]+$/gu, '');
+    return cleaned.replace(/[^\p{L}\p{M}\p{N}]/gu, '');
 }
 
 function extractHyphenFinalStem(rawToken) {
     const trimmed = String(rawToken || '')
+        .normalize('NFC')
         .replace(/[’‘]/g, "'")
-        .replace(/^[^\p{L}\p{N}-]+|[^\p{L}\p{N}-]+$/gu, '');
+        .replace(/^[^\p{L}\p{M}\p{N}-]+|[^\p{L}\p{M}\p{N}-]+$/gu, '');
     if (!trimmed.includes('-')) return null;
     const parts = trimmed.split('-').map((p) => normalizeTokenForMatch(p)).filter(Boolean);
     if (parts.length < 2) return null;
@@ -293,8 +307,9 @@ function parseReferenceLyrics(rawLyrics) {
 
 function isBoilerplatePhraseText(text) {
     const normalized = String(text || '')
+        .normalize('NFKC')
         .toLowerCase()
-        .replace(/[^a-z0-9\s]+/g, ' ')
+        .replace(/[^\p{L}\p{M}\p{N}\s]+/gu, ' ')
         .replace(/\s+/g, ' ')
         .trim();
     if (!normalized) return false;

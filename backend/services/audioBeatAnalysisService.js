@@ -334,8 +334,9 @@ function createStreamAnalyzer(sampleRate = SAMPLE_RATE) {
         }
       }
       if (k >= centStart && k <= centEnd) {
-        centWeighted += mag * ((Math.log(k) - logCentStart) / logCentSpan)
-        centTotal += mag
+        const power = mag * mag
+        centWeighted += power * ((Math.log(k) - logCentStart) / logCentSpan)
+        centTotal += power
       }
       prevLogMag[k] = lm
     }
@@ -347,7 +348,7 @@ function createStreamAnalyzer(sampleRate = SAMPLE_RATE) {
     highFlux.push(fHigh)
     onsetEnv.push(0.30 * fLow + 0.35 * fMid + 0.22 * fHighMid + 0.13 * fHigh)
     rms.push(frameRms)
-    centroid.push(centTotal > 1e-8 ? clamp(centWeighted / centTotal, 0, 1) : 0.5)
+    centroid.push(centTotal > 1e-12 ? clamp(centWeighted / centTotal, 0, 1) : 0.5)
   }
 
   function pushSample(normalizedSample) {
@@ -489,11 +490,16 @@ function createStreamAnalyzer(sampleRate = SAMPLE_RATE) {
     for (let start = 0; start < frameCount; start += binFrames) {
       const end = Math.min(frameCount, start + binFrames)
       let sum = 0
-      for (let i = start; i < end; i += 1) sum += energy[i]
+      let centSum = 0
+      for (let i = start; i < end; i += 1) {
+        sum += energy[i]
+        centSum += centroid[i]
+      }
       energyContour.push({
         timeMs: clamp(frameToTimeMs(start, safeRate), 0, durationMs),
         endMs: clamp(frameToTimeMs(end, safeRate), 0, durationMs),
         energy: Number((sum / (end - start)).toFixed(3)),
+        centroid: Number((centSum / (end - start)).toFixed(3)),
       })
     }
 

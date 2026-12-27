@@ -72,7 +72,7 @@ describe('Studio Rhythm Beatmap panel', () => {
     expect(await screen.findByText(/Beatmap generation failed/)).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /generate with ai/i })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /generate basic beatmap/i })).not.toBeInTheDocument()
-    fireEvent.click(screen.getByRole('radio', { name: /3D Metallic Edit/i }))
+    fireEvent.click(screen.getByRole('radio', { name: /Chrome & Impact Edit/i }))
     const generate = screen.getByRole('button', { name: 'Generate All' })
     fireEvent.click(generate); fireEvent.click(generate)
     expect(mocks.generateAllBeatmaps).toHaveBeenCalledTimes(1)
@@ -97,9 +97,9 @@ describe('Studio Rhythm Beatmap panel', () => {
     })
     renderPanel()
 
-    expect(await screen.findByText(/AI · 3D Metallic Edit · 38 cues · 9 VFX/)).toBeInTheDocument()
+    expect(await screen.findByText(/AI · Chrome & Impact Edit · 38 cues · 9 VFX/)).toBeInTheDocument()
     expect(screen.getByText(/Lyrics changed — regenerate Lyric FX/i)).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('radio', { name: /Nightcore Glow/i }))
+    fireEvent.click(screen.getByRole('radio', { name: /Hyper Motion Edit/i }))
     fireEvent.click(screen.getByRole('button', { name: 'Regenerate Lyric FX' }))
 
     await waitFor(() => expect(mocks.generateKineticLyrics).toHaveBeenCalledWith('song-1', 'creator-token', 'nightcore_glow'))

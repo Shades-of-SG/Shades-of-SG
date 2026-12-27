@@ -63,7 +63,7 @@ function filteredSongs(filters = {}) {
     const languages = filters.language || []
     const moods = filters.mood || []
     return (!themes.length || themes.includes(song.theme))
-      && (!languages.length || languages.some((value) => song.languages.includes(value)))
+      && (!languages.length || languages.some((value) => [...(song.languages || []), ...(song.otherLanguages || [])].includes(value)))
       && (!moods.length || moods.some((value) => song.moodTags.includes(value)))
       && (!search || [song.title, song.artist].join(' ').toLowerCase().includes(search))
   })
@@ -218,6 +218,60 @@ describe('Songs Library', () => {
 
     expect(screen.getByText('Preview couldn’t be loaded')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument()
+  })
+
+  it('includes otherLanguages in language filter options and filters Japanese/Korean songs', async () => {
+    const mixedSongs = [
+      ...songs,
+      {
+        artist: 'Aoi',
+        description: 'Spring skies over Tokyo.',
+        durationSecs: 195,
+        id: 'sakura',
+        languages: [],
+        otherLanguages: ['Japanese'],
+        moodTags: ['Hopeful'],
+        publishedDate: '2026-07-21T00:00:00.000Z',
+        theme: 'Anime',
+        title: 'Sakura Sky',
+        videoUrl: '',
+      },
+      {
+        artist: 'Luna',
+        description: 'Bilingual night pop.',
+        durationSecs: 205,
+        id: 'seoul',
+        languages: ['English'],
+        otherLanguages: ['Korean'],
+        moodTags: ['Energetic'],
+        publishedDate: '2026-07-22T00:00:00.000Z',
+        theme: 'Pop',
+        title: 'Neon Seoul',
+        videoUrl: '',
+      },
+    ]
+    mocks.getPublishedSongs.mockImplementation((filters) => Promise.resolve(
+      mixedSongs.filter((song) => {
+        const langFilters = filters.language || []
+        const allLangs = [...(song.languages || []), ...(song.otherLanguages || [])]
+        return !langFilters.length || langFilters.some((value) => allLangs.includes(value))
+      }),
+    ))
+
+    renderPage()
+    await screen.findByText('5 songs available')
+
+    fireEvent.click(screen.getByRole('button', { name: 'All languages' }))
+    expect(await screen.findByRole('checkbox', { name: 'Japanese' })).toBeInTheDocument()
+    expect(screen.getByRole('checkbox', { name: 'Korean' })).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Japanese' }))
+    await waitFor(() => expect(mocks.getPublishedSongs).toHaveBeenLastCalledWith(
+      expect.objectContaining({ language: ['Japanese'] }),
+      null,
+    ))
+    expect(await screen.findByText('Showing 1–1 of 1 songs')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Select Sakura Sky preview' })).toBeInTheDocument()
   })
 })
 

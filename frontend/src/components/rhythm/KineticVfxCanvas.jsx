@@ -17,17 +17,46 @@ function supportsFullCanvas2d(ctx) {
   )
 }
 
+function hexToRgba(hex, alpha) {
+  const safeAlpha = Math.max(0, Math.min(1, alpha))
+  if (typeof hex === 'string') {
+    const clean = hex.trim().replace('#', '')
+    if (/^[0-9a-fA-F]{6}$/.test(clean)) {
+      const r = parseInt(clean.slice(0, 2), 16)
+      const g = parseInt(clean.slice(2, 4), 16)
+      const b = parseInt(clean.slice(4, 6), 16)
+      return `rgba(${r}, ${g}, ${b}, ${safeAlpha.toFixed(3)})`
+    }
+    if (/^[0-9a-fA-F]{3}$/.test(clean)) {
+      const r = parseInt(clean[0] + clean[0], 16)
+      const g = parseInt(clean[1] + clean[1], 16)
+      const b = parseInt(clean[2] + clean[2], 16)
+      return `rgba(${r}, ${g}, ${b}, ${safeAlpha.toFixed(3)})`
+    }
+  }
+  return `rgba(255, 77, 141, ${safeAlpha.toFixed(3)})`
+}
+
 function createAmbientParticles(type, count, width, height) {
   if (type === 'none' || count <= 0) return []
-  return Array.from({ length: count }, () => ({
-    x: Math.random() * width,
-    y: Math.random() * height,
-    size: type === 'stars' ? 1.2 + Math.random() * 2.2 : type === 'petals' ? 4 + Math.random() * 5 : 1.5 + Math.random() * 2.8,
-    speedX: type === 'rain_streaks' ? -40 - Math.random() * 25 : (Math.random() - 0.5) * (type === 'petals' ? 38 : 18),
-    speedY: type === 'embers' ? -24 - Math.random() * 44 : type === 'rain_streaks' ? 320 + Math.random() * 190 : type === 'petals' ? 28 + Math.random() * 34 : -4 - Math.random() * 10,
-    phase: Math.random() * Math.PI * 2,
-    alpha: 0.25 + Math.random() * 0.5,
-  }))
+  return Array.from({ length: count }, () => {
+    const depth = 0.45 + Math.random() * 0.8
+    const baseSize = type === 'stars'
+      ? 1.4 + Math.random() * 2.4
+      : type === 'petals'
+        ? 4.5 + Math.random() * 5.5
+        : 2.8 + Math.random() * 5.4
+    return {
+      x: Math.random() * width,
+      y: Math.random() * height,
+      depth,
+      size: baseSize * depth,
+      speedX: (type === 'rain_streaks' ? -40 - Math.random() * 25 : (Math.random() - 0.5) * (type === 'petals' ? 38 : 18)) * depth,
+      speedY: (type === 'embers' ? -20 - Math.random() * 40 : type === 'rain_streaks' ? 300 + Math.random() * 190 : type === 'petals' ? 24 + Math.random() * 34 : -4 - Math.random() * 10) * depth,
+      phase: Math.random() * Math.PI * 2,
+      alpha: (0.18 + Math.random() * 0.42) * (0.55 + depth * 0.45),
+    }
+  })
 }
 
 function createGlassShards(originX, originY, color) {
@@ -50,6 +79,7 @@ function createGlassShards(originX, originY, color) {
       vy: Math.sin(baseAngle) * speed - (60 + Math.random() * 90),
       angle: Math.random() * Math.PI * 2,
       spin: (Math.random() - 0.5) * 11,
+      radius,
       points,
       life: 0,
       maxLife: 0.72 + Math.random() * 0.24,
@@ -68,7 +98,7 @@ function createGlassShards(originX, originY, color) {
       cy += Math.sin(angle + jitter) * step
       segs.push({ x: cx, y: cy })
     }
-    return { segs, life: 0, maxLife: 0.16 }
+    return { segs, life: 0, maxLife: 0.14 }
   })
   return { cracks, shards }
 }
@@ -76,7 +106,7 @@ function createGlassShards(originX, originY, color) {
 function createSparkBurst(originX, originY, color, count) {
   return Array.from({ length: count }, (_, idx) => {
     const angle = (Math.PI * 2 * idx) / count + (Math.random() - 0.5) * 0.25
-    const speed = 260 + Math.random() * 480
+    const speed = 280 + Math.random() * 500
     return {
       x: originX,
       y: originY,
@@ -84,10 +114,32 @@ function createSparkBurst(originX, originY, color, count) {
       vy: Math.sin(angle) * speed,
       life: 0,
       maxLife: 0.38 + Math.random() * 0.24,
-      color: idx % 2 === 0 ? color : '#ffffff',
-      length: 14 + Math.random() * 24,
+      color: idx % 2 === 0 ? color : '#f8fafc',
+      length: 18 + Math.random() * 30,
     }
   })
+}
+
+function drawAnamorphicFlare(ctx, width, focalX, focalY, color, alpha, scaleX = 1, canLinear = false) {
+  const halfSpan = width * 0.52 * scaleX
+  const beamHeight = 3.2
+  ctx.save()
+  if ('globalCompositeOperation' in ctx) ctx.globalCompositeOperation = 'lighter'
+  ctx.globalAlpha = Math.max(0, Math.min(1, alpha))
+  if (canLinear) {
+    const grad = ctx.createLinearGradient(focalX - halfSpan, focalY, focalX + halfSpan, focalY)
+    grad.addColorStop(0, 'rgba(255, 255, 255, 0)')
+    grad.addColorStop(0.28, hexToRgba(color, 0.36))
+    grad.addColorStop(0.5, 'rgba(255, 255, 255, 0.96)')
+    grad.addColorStop(0.72, hexToRgba(color, 0.36))
+    grad.addColorStop(1, 'rgba(255, 255, 255, 0)')
+    ctx.fillStyle = grad
+  } else {
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.65)'
+  }
+  ctx.fillRect(focalX - halfSpan, focalY - beamHeight * 0.5, halfSpan * 2, beamHeight)
+  ctx.fillRect(focalX - halfSpan * 0.55, focalY - 0.75, halfSpan * 1.1, 1.5)
+  ctx.restore()
 }
 
 export default function KineticVfxCanvas({
@@ -111,6 +163,7 @@ export default function KineticVfxCanvas({
     sparks: [],
     shockwaves: [],
     glowPulses: [],
+    flares: [],
     invertFlashMs: 0,
     lastAudioMs: -1,
     nextEventIdx: 0,
@@ -130,6 +183,7 @@ export default function KineticVfxCanvas({
       state.sparks = []
       state.shockwaves = []
       state.glowPulses = []
+      state.flares = []
       state.invertFlashMs = 0
       state.lastAudioMs = -1
       state.nextEventIdx = 0
@@ -147,6 +201,8 @@ export default function KineticVfxCanvas({
     const parent = canvas.parentElement
     const ctx = canvas.getContext('2d')
     if (!supportsFullCanvas2d(ctx)) return undefined
+    const canRadial = typeof ctx.createRadialGradient === 'function'
+    const canLinear = typeof ctx.createLinearGradient === 'function'
 
     let width = parent?.clientWidth || window.innerWidth || 800
     let height = parent?.clientHeight || window.innerHeight || 600
@@ -199,6 +255,7 @@ export default function KineticVfxCanvas({
           state.sparks = []
           state.shockwaves = []
           state.glowPulses = []
+          state.flares = []
           state.invertFlashMs = 0
           if (state.lastInvertActive) {
             state.lastInvertActive = false
@@ -228,6 +285,7 @@ export default function KineticVfxCanvas({
               const burst = createGlassShards(focalX, focalY, event.color || particleColor)
               state.shards.push(...burst.shards)
               state.cracks.push(...burst.cracks)
+              state.flares.push({ life: 0, maxLife: 0.26, color: event.color || particleColor })
               state.glowPulses.push({ life: 0, maxLife: 0.38, color: event.color || particleColor, radius: Math.min(width, height) * 0.42 })
             } else {
               state.glowPulses.push({ life: 0, maxLife: 0.45, color: event.color || particleColor, radius: Math.min(width, height) * 0.32 })
@@ -259,12 +317,23 @@ export default function KineticVfxCanvas({
         beatHitPulseRef.current = Math.max(0, beatPulse - dt * 3.8)
       }
 
-      // Invert flash backdrop (strictly behind translucent lane glass)
+      // Optical exposure flash bloom (strictly behind translucent lane glass)
       if (state.invertFlashMs > 0) {
         state.invertFlashMs = Math.max(0, state.invertFlashMs - dt * 1000)
         const progress = state.invertFlashMs / 240
-        ctx.fillStyle = `rgba(248, 250, 252, ${(0.88 * Math.min(1, progress * 1.4)).toFixed(3)})`
+        const decay = Math.pow(progress, 1.7)
+        if (canRadial) {
+          const bloomRadius = Math.hypot(width, height) * 0.62
+          const flashGrad = ctx.createRadialGradient(focalX, focalY, 0, focalX, focalY, bloomRadius)
+          flashGrad.addColorStop(0, `rgba(255, 255, 255, ${(0.72 * decay).toFixed(3)})`)
+          flashGrad.addColorStop(0.55, `rgba(241, 245, 249, ${(0.56 * decay).toFixed(3)})`)
+          flashGrad.addColorStop(1, `rgba(226, 232, 240, ${(0.34 * decay).toFixed(3)})`)
+          ctx.fillStyle = flashGrad
+        } else {
+          ctx.fillStyle = `rgba(248, 250, 252, ${(0.72 * decay).toFixed(3)})`
+        }
         ctx.fillRect(0, 0, width, height)
+        drawAnamorphicFlare(ctx, width, focalX, focalY, particleColor, decay * 0.85, 0.7 + (1 - progress) * 0.55, canLinear)
         if (!state.lastInvertActive) {
           state.lastInvertActive = true
           callbacksRef.current.onInvertFlashChange?.(true)
@@ -274,7 +343,7 @@ export default function KineticVfxCanvas({
         callbacksRef.current.onInvertFlashChange?.(false)
       }
 
-      // Ambient particles
+      // Depth-of-field ambient bokeh particles
       const speedMult = phase === 'playing' ? (1 + beatPulse * 1.35) : 0.25
       for (const p of state.ambient) {
         p.x += (p.speedX + Math.sin(now * 0.001 + p.phase) * (particleType === 'petals' ? 18 : 6)) * dt * speedMult
@@ -292,72 +361,167 @@ export default function KineticVfxCanvas({
         ctx.save()
         ctx.globalAlpha = Math.min(0.95, p.alpha * (0.78 + beatPulse * 0.45))
         if (particleType === 'rain_streaks') {
-          ctx.strokeStyle = particleColor
-          ctx.lineWidth = 1.25
+          const tailX = p.x + p.speedX * 0.055
+          const tailY = p.y + p.speedY * 0.055
+          if (canLinear) {
+            const rainGrad = ctx.createLinearGradient(p.x, p.y, tailX, tailY)
+            rainGrad.addColorStop(0, 'rgba(255, 255, 255, 0.85)')
+            rainGrad.addColorStop(0.35, hexToRgba(particleColor, 0.55))
+            rainGrad.addColorStop(1, 'rgba(255, 255, 255, 0)')
+            ctx.strokeStyle = rainGrad
+          } else {
+            ctx.strokeStyle = particleColor
+          }
+          ctx.lineWidth = Math.max(0.9, 1.35 * p.depth)
           ctx.beginPath()
           ctx.moveTo(p.x, p.y)
-          ctx.lineTo(p.x + p.speedX * 0.04, p.y + p.speedY * 0.04)
+          ctx.lineTo(tailX, tailY)
           ctx.stroke()
         } else if (particleType === 'petals') {
-          ctx.fillStyle = particleColor
           ctx.translate(p.x, p.y)
-          ctx.rotate(now * 0.0015 + p.phase)
+          ctx.rotate(now * 0.0014 + p.phase)
+          if (canRadial) {
+            const petalGrad = ctx.createRadialGradient(-p.size * 0.25, -p.size * 0.1, 0, 0, 0, p.size)
+            petalGrad.addColorStop(0, 'rgba(255, 255, 255, 0.72)')
+            petalGrad.addColorStop(0.55, hexToRgba(particleColor, 0.5))
+            petalGrad.addColorStop(1, hexToRgba(particleColor, 0))
+            ctx.fillStyle = petalGrad
+          } else {
+            ctx.fillStyle = particleColor
+          }
           ctx.beginPath()
-          ctx.ellipse(0, 0, p.size, p.size * 0.52, 0, 0, Math.PI * 2)
+          ctx.ellipse(0, 0, p.size, p.size * 0.5, 0, 0, Math.PI * 2)
           ctx.fill()
+        } else if (particleType === 'stars') {
+          if ('globalCompositeOperation' in ctx) ctx.globalCompositeOperation = 'lighter'
+          const r = p.size * (1 + beatPulse * 0.32)
+          const twinkle = 0.7 + 0.3 * Math.sin(now * 0.004 + p.phase)
+          ctx.globalAlpha = Math.min(0.95, p.alpha * twinkle * (0.85 + beatPulse * 0.4))
+          if (canRadial) {
+            const starGlow = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, r * 2.4)
+            starGlow.addColorStop(0, 'rgba(255, 255, 255, 0.92)')
+            starGlow.addColorStop(0.35, hexToRgba(particleColor, 0.35))
+            starGlow.addColorStop(1, 'rgba(255, 255, 255, 0)')
+            ctx.fillStyle = starGlow
+            ctx.beginPath()
+            ctx.arc(p.x, p.y, r * 2.4, 0, Math.PI * 2)
+            ctx.fill()
+          } else {
+            ctx.fillStyle = '#f8fafc'
+            ctx.beginPath()
+            ctx.arc(p.x, p.y, r, 0, Math.PI * 2)
+            ctx.fill()
+          }
+          // Subtle 4-point optical glint
+          const arm = r * 2.6
+          ctx.strokeStyle = 'rgba(255, 255, 255, 0.65)'
+          ctx.lineWidth = 0.75
+          ctx.beginPath()
+          ctx.moveTo(p.x - arm, p.y)
+          ctx.lineTo(p.x + arm, p.y)
+          ctx.moveTo(p.x, p.y - arm)
+          ctx.lineTo(p.x, p.y + arm)
+          ctx.stroke()
         } else {
-          ctx.fillStyle = particleType === 'stars' ? '#f8fafc' : particleColor
-          ctx.beginPath()
-          ctx.arc(p.x, p.y, p.size * (1 + beatPulse * 0.28), 0, Math.PI * 2)
-          ctx.fill()
+          // Soft feathered bokeh embers with additive cinema glow
+          if ('globalCompositeOperation' in ctx) ctx.globalCompositeOperation = 'lighter'
+          const r = p.size * (1.2 + beatPulse * 0.35)
+          if (canRadial) {
+            const orbGrad = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, r * 1.9)
+            orbGrad.addColorStop(0, 'rgba(255, 255, 255, 0.85)')
+            orbGrad.addColorStop(0.38, hexToRgba(particleColor, 0.56))
+            orbGrad.addColorStop(1, hexToRgba(particleColor, 0))
+            ctx.fillStyle = orbGrad
+            ctx.beginPath()
+            ctx.arc(p.x, p.y, r * 1.9, 0, Math.PI * 2)
+            ctx.fill()
+          } else {
+            ctx.fillStyle = particleColor
+            ctx.beginPath()
+            ctx.arc(p.x, p.y, r, 0, Math.PI * 2)
+            ctx.fill()
+          }
         }
         ctx.restore()
       }
 
-      // Soft radial glow pulses
+      // Soft additive radial glow pulses
       state.glowPulses = state.glowPulses.filter((g) => {
         g.life += dt
         if (g.life >= g.maxLife) return false
         const t = g.life / g.maxLife
-        const grad = ctx.createRadialGradient(focalX, focalY, 8, focalX, focalY, g.radius * (0.45 + t * 0.65))
-        grad.addColorStop(0, `${g.color}55`)
-        grad.addColorStop(1, 'rgba(0,0,0,0)')
+        const rad = g.radius * (0.45 + t * 0.65)
         ctx.save()
-        ctx.globalAlpha = (1 - t) * 0.72
-        ctx.fillStyle = grad
+        if ('globalCompositeOperation' in ctx) ctx.globalCompositeOperation = 'lighter'
+        ctx.globalAlpha = (1 - t) * 0.65
+        if (canRadial) {
+          const grad = ctx.createRadialGradient(focalX, focalY, 8, focalX, focalY, rad)
+          grad.addColorStop(0, hexToRgba(g.color, 0.42))
+          grad.addColorStop(0.55, hexToRgba(g.color, 0.14))
+          grad.addColorStop(1, 'rgba(0,0,0,0)')
+          ctx.fillStyle = grad
+        } else {
+          ctx.fillStyle = hexToRgba(g.color, 0.3)
+        }
         ctx.beginPath()
-        ctx.arc(focalX, focalY, g.radius * (0.45 + t * 0.65), 0, Math.PI * 2)
+        ctx.arc(focalX, focalY, rad, 0, Math.PI * 2)
         ctx.fill()
         ctx.restore()
         return true
       })
 
-      // Shockwave rings
+      // Brief additive anamorphic flare streaks on glass_shatter
+      state.flares = state.flares.filter((f) => {
+        f.life += dt
+        if (f.life >= f.maxLife) return false
+        const t = f.life / f.maxLife
+        drawAnamorphicFlare(ctx, width, focalX, focalY, f.color, Math.pow(1 - t, 1.8) * 0.9, 0.55 + t * 0.65, canLinear)
+        return true
+      })
+
+      // Additive feathered shockwave rings + inner shimmer
       state.shockwaves = state.shockwaves.filter((ring) => {
         ring.life += dt
         if (ring.life < 0) return true
         if (ring.life >= ring.maxLife) return false
         const t = ring.life / ring.maxLife
         const eased = 1 - Math.pow(1 - t, 3)
+        const radius = 24 + ring.maxRadius * eased
         ctx.save()
-        ctx.globalAlpha = (1 - t) * 0.85
-        ctx.strokeStyle = ring.color
-        ctx.lineWidth = Math.max(1.5, 6 * (1 - t))
+        if ('globalCompositeOperation' in ctx) ctx.globalCompositeOperation = 'lighter'
+        if (canRadial) {
+          const ringWidth = Math.max(8, 34 * (1 - t))
+          const innerR = Math.max(0, radius - ringWidth)
+          const outerR = radius + ringWidth * 0.65
+          const swGrad = ctx.createRadialGradient(focalX, focalY, innerR, focalX, focalY, outerR)
+          swGrad.addColorStop(0, 'rgba(255, 255, 255, 0)')
+          swGrad.addColorStop(0.55, hexToRgba(ring.color, 0.42 * (1 - t)))
+          swGrad.addColorStop(0.75, `rgba(255, 255, 255, ${(0.55 * (1 - t)).toFixed(3)})`)
+          swGrad.addColorStop(1, 'rgba(255, 255, 255, 0)')
+          ctx.fillStyle = swGrad
+          ctx.beginPath()
+          ctx.arc(focalX, focalY, outerR, 0, Math.PI * 2)
+          ctx.fill()
+        }
+        ctx.globalAlpha = (1 - t) * 0.68
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.85)'
+        ctx.lineWidth = Math.max(0.8, 2.2 * (1 - t))
         ctx.beginPath()
-        ctx.arc(focalX, focalY, 24 + ring.maxRadius * eased, 0, Math.PI * 2)
+        ctx.arc(focalX, focalY, radius * 0.96, 0, Math.PI * 2)
         ctx.stroke()
         ctx.restore()
         return true
       })
 
-      // Glass fracture lines
+      // Fine refractive glass fracture lines (140ms)
       state.cracks = state.cracks.filter((crack) => {
         crack.life += dt
         if (crack.life >= crack.maxLife) return false
         ctx.save()
-        ctx.globalAlpha = (1 - crack.life / crack.maxLife) * 0.9
-        ctx.strokeStyle = '#ffffff'
-        ctx.lineWidth = 2
+        if ('globalCompositeOperation' in ctx) ctx.globalCompositeOperation = 'lighter'
+        ctx.globalAlpha = (1 - crack.life / crack.maxLife) * 0.78
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.9)'
+        ctx.lineWidth = 1.15
         ctx.beginPath()
         ctx.moveTo(focalX, focalY)
         for (const seg of crack.segs) {
@@ -368,7 +532,7 @@ export default function KineticVfxCanvas({
         return true
       })
 
-      // Shattered glass shards
+      // Refractive faceted glass prisms
       state.shards = state.shards.filter((s) => {
         s.life += dt
         if (s.life >= s.maxLife) return false
@@ -380,10 +544,18 @@ export default function KineticVfxCanvas({
         ctx.save()
         ctx.translate(s.x, s.y)
         ctx.rotate(s.angle)
-        ctx.globalAlpha = alpha * 0.82
-        ctx.fillStyle = s.color === '#e2e8f0' ? 'rgba(226, 232, 240, 0.34)' : `${s.color}48`
-        ctx.strokeStyle = '#ffffff'
-        ctx.lineWidth = 1.4
+        ctx.globalAlpha = alpha * 0.86
+        if (canLinear) {
+          const prismGrad = ctx.createLinearGradient(-s.radius, -s.radius, s.radius, s.radius)
+          prismGrad.addColorStop(0, 'rgba(255, 255, 255, 0.52)')
+          prismGrad.addColorStop(0.5, s.color === '#e2e8f0' ? 'rgba(226, 232, 240, 0.22)' : hexToRgba(s.color, 0.34))
+          prismGrad.addColorStop(1, 'rgba(255, 255, 255, 0.08)')
+          ctx.fillStyle = prismGrad
+        } else {
+          ctx.fillStyle = s.color === '#e2e8f0' ? 'rgba(226, 232, 240, 0.28)' : hexToRgba(s.color, 0.32)
+        }
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.65)'
+        ctx.lineWidth = 0.85
         ctx.beginPath()
         s.points.forEach((pt, idx) => {
           if (idx === 0) ctx.moveTo(pt.x, pt.y)
@@ -396,24 +568,36 @@ export default function KineticVfxCanvas({
         return true
       })
 
-      // Spark streaks
+      // Tapered additive light spark streaks
       state.sparks = state.sparks.filter((sp) => {
         sp.life += dt
         if (sp.life >= sp.maxLife) return false
         sp.x += sp.vx * dt
         sp.y += sp.vy * dt
-        sp.vx *= 0.96
-        sp.vy *= 0.96
+        sp.vx *= 0.94
+        sp.vy *= 0.94
         const mag = Math.hypot(sp.vx, sp.vy) || 1
         const nx = sp.vx / mag
         const ny = sp.vy / mag
+        const tailX = sp.x - nx * sp.length
+        const tailY = sp.y - ny * sp.length
+        const alpha = 1 - sp.life / sp.maxLife
         ctx.save()
-        ctx.globalAlpha = 1 - sp.life / sp.maxLife
-        ctx.strokeStyle = sp.color
-        ctx.lineWidth = 2.4
+        if ('globalCompositeOperation' in ctx) ctx.globalCompositeOperation = 'lighter'
+        ctx.globalAlpha = alpha
+        if (canLinear) {
+          const sparkGrad = ctx.createLinearGradient(sp.x, sp.y, tailX, tailY)
+          sparkGrad.addColorStop(0, '#ffffff')
+          sparkGrad.addColorStop(0.35, hexToRgba(sp.color, 0.85))
+          sparkGrad.addColorStop(1, hexToRgba(sp.color, 0))
+          ctx.strokeStyle = sparkGrad
+        } else {
+          ctx.strokeStyle = sp.color
+        }
+        ctx.lineWidth = Math.max(0.9, 2.4 * alpha)
         ctx.beginPath()
         ctx.moveTo(sp.x, sp.y)
-        ctx.lineTo(sp.x - nx * sp.length, sp.y - ny * sp.length)
+        ctx.lineTo(tailX, tailY)
         ctx.stroke()
         ctx.restore()
         return true

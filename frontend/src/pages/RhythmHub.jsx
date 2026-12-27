@@ -14,6 +14,10 @@ const DIFFICULTY_ORDER = {
 }
 const EMPTY_PROGRESS = { bestScores: [], scores: [] }
 
+function songAllLanguages(song) {
+  return [...new Set([...(song?.languages || []), ...(song?.otherLanguages || [])].filter(Boolean))]
+}
+
 function normalizeSong(song) {
   const difficulties = song.rhythmDifficulties || song.difficulties || []
   return {
@@ -124,14 +128,14 @@ export default function RhythmHub() {
   ), [progress.bestScores])
   const playedSongIds = useMemo(() => new Set(progress.bestScores.map((score) => score.songId)), [progress.bestScores])
   const categories = useMemo(() => facets?.themes || [...new Set(songs.map((song) => song.theme).filter(Boolean))].sort(), [facets, songs])
-  const languages = useMemo(() => facets?.languages || [...new Set(songs.flatMap((song) => song.languages || []).filter(Boolean))].sort(), [facets, songs])
+  const languages = useMemo(() => facets?.languages || [...new Set(songs.flatMap(songAllLanguages))].sort(), [facets, songs])
   const progressReady = isAuthenticated && !progressLoading && !progressError
   const visibleSongs = useMemo(() => {
     const query = search.trim().toLowerCase()
     const filtered = songs.filter((song) => {
       const searchable = [song.title, song.artist, song.creator?.displayName].filter(Boolean).join(' ').toLowerCase()
       const hasDifficulty = !difficulty || song.difficulties.some((item) => item.difficulty === difficulty)
-      const hasLanguage = !language || (song.languages || []).includes(language)
+      const hasLanguage = !language || songAllLanguages(song).includes(language)
       const isPlayed = playedSongIds.has(song.id)
       return (!query || searchable.includes(query))
         && (!category || song.theme === category)
@@ -233,7 +237,7 @@ export default function RhythmHub() {
       {visibleSongs.map((song) => {
         const titleId = `rhythm-song-${song.id}`
         const duration = formatDuration(song.durationSecs)
-        const metadata = [song.theme, (song.languages || []).join(', '), duration].filter(Boolean)
+        const metadata = [song.theme, songAllLanguages(song).join(', '), duration].filter(Boolean)
         const playedDifficulties = song.difficulties.filter((item) => bestScoresByChart.has(`${song.id}:${item.difficulty}`)).length
         const summary = !progressReady
           ? progressLoading ? 'Loading progress…' : 'Progress unavailable'
