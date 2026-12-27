@@ -4660,18 +4660,23 @@
     align-items: stretch;
     gap: 0;
     grid-template-columns: clamp(13rem, 38dvw, 24rem) minmax(0, 1fr);
-    min-height: 0;
+    min-height: clamp(180px, 24dvw, 252px);
   }
 
   .songs-featured-primary__art {
-    aspect-ratio: 16 / 10;
+    aspect-ratio: auto;
     height: 100%;
-    max-height: clamp(180px, 24dvw, 320px);
+    max-height: none;
+    width: 100%;
   }
 
   .songs-recommendations {
     grid-template-columns: repeat(2, minmax(0, 1fr));
     grid-template-rows: auto;
+  }
+
+  .songs-recommendation-card {
+    min-height: clamp(96px, 14dvw, 120px);
   }
 
   .song-preview-panel {
@@ -4685,9 +4690,11 @@
 
   .song-preview-media {
     align-self: stretch;
-    aspect-ratio: 16 / 9;
-    max-height: clamp(180px, 24dvw, 320px);
-    min-height: 0;
+    aspect-ratio: auto;
+    height: 100%;
+    max-height: none;
+    min-height: clamp(180px, 24dvw, 240px);
+    width: 100%;
   }
 
   .songs-filter-controls {
@@ -8009,7 +8016,10 @@
     .songs-featured-primary__art,
     .song-preview-media {
       aspect-ratio: 16 / 9;
+      height: auto;
       max-height: 220px;
+      min-height: 0;
+      width: 100%;
     }
 
     .songs-recommendations {

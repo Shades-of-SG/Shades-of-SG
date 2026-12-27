@@ -232,14 +232,15 @@
 .songs-recommendation-card__art {
   background: #0f172a;
   display: block;
+  min-height: 0;
   min-width: 0;
   overflow: hidden;
+  position: relative;
 }
 
 .songs-featured-primary__art {
-  aspect-ratio: 16 / 10;
   height: 100%;
-  max-height: 290px;
+  width: 100%;
 }
 
 .songs-featured-primary__art img,
@@ -247,7 +248,9 @@
 .songs-artwork-fallback {
   display: block;
   height: 100%;
+  inset: 0;
   object-fit: cover;
+  position: absolute;
   width: 100%;
 }
 
@@ -349,7 +352,7 @@
 }
 
 .songs-recommendation-card__art { align-self: stretch; }
-.songs-recommendation-card__copy { display: grid; min-width: 0; }
+.songs-recommendation-card__copy { display: grid; min-width: 0; padding-block: 10px; }
 .songs-recommendation-card__copy .eyebrow { color: #a78bfa; font-size: 0.62rem; }
 .songs-recommendation-card__copy strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .songs-recommendation-card__copy > span:not(.eyebrow) { color: #aeb8cb; font-size: 0.76rem; }
@@ -706,11 +709,11 @@
 .song-preview-empty { background: #162033; border: 1px solid rgba(255, 255, 255, 0.12); border-radius: 16px; box-shadow: 0 24px 56px rgba(0, 0, 0, 0.22); overflow: hidden; }
 .song-preview-panel__topline { align-items: center; color: #b9a6e6; display: flex; font-size: 0.63rem; font-weight: 800; justify-content: space-between; letter-spacing: 0.08em; min-height: 36px; padding: 6px 12px; text-transform: uppercase; }
 .song-preview-panel__close { align-items: center; background: rgba(255, 255, 255, 0.07); border: 1px solid rgba(255, 255, 255, 0.1); border-radius: 50%; color: #e2e8f0; cursor: pointer; display: none; height: 40px; justify-content: center; width: 40px; }
-.song-preview-media { aspect-ratio: 16 / 9; background: #070b16; overflow: hidden; }
-.song-preview-media video { background: #050811; display: block; height: 100%; object-fit: contain; width: 100%; }
-.song-preview-media__fallback { height: 100%; isolation: isolate; overflow: hidden; position: relative; }
+.song-preview-media { aspect-ratio: 16 / 9; background: #070b16; overflow: hidden; position: relative; width: 100%; }
+.song-preview-media video { background: #050811; display: block; height: 100%; inset: 0; object-fit: contain; position: absolute; width: 100%; }
+.song-preview-media__fallback { height: 100%; inset: 0; isolation: isolate; overflow: hidden; position: absolute; width: 100%; }
 .song-preview-media__fallback > img,
-.song-preview-art__fallback { height: 100%; object-fit: cover; opacity: 0.35; width: 100%; }
+.song-preview-art__fallback { display: block; height: 100%; object-fit: cover; opacity: 0.35; width: 100%; }
 .song-preview-art__fallback { align-items: center; background: #1e293b; color: #c4b5fd; display: flex; justify-content: center; }
 .song-preview-media__fallback > div { align-content: center; background: rgba(5, 8, 18, 0.72); display: grid; gap: 6px; inset: 0; justify-items: center; padding: 20px; position: absolute; text-align: center; }
 .song-preview-media__fallback strong { color: #f8fafc; font-size: 0.9rem; }
@@ -827,7 +830,7 @@
   .songs-featured-zone { border-radius: 16px; padding: 16px; }
   .songs-featured-primary,
   .songs-featured-layout:not(:has(.songs-recommendations)) .songs-featured-primary { grid-template-columns: minmax(0, 1fr); }
-  .songs-featured-primary__art { aspect-ratio: 16 / 9; max-height: 220px; }
+  .songs-featured-primary__art { aspect-ratio: 16 / 9; height: auto; max-height: 220px; width: 100%; }
   .songs-featured-primary__content { padding: 18px; }
   .songs-recommendations { grid-template-columns: minmax(0, 1fr); }
   .songs-recommendation-card { grid-template-columns: 84px minmax(0, 1fr) auto; min-height: 96px; }
@@ -860,7 +863,7 @@
   .song-preview-panel { border-radius: 18px; box-shadow: 0 -18px 70px rgba(0, 0, 0, 0.65); display: block; }
   .song-preview-panel__topline { min-height: 48px; padding: 6px 9px 6px 13px; }
   .song-preview-panel__close { display: inline-flex; height: 44px; width: 44px; }
-  .song-preview-media { aspect-ratio: 16 / 9; min-height: 0; }
+  .song-preview-media { aspect-ratio: 16 / 9; height: auto; min-height: 0; width: 100%; }
   .song-preview-panel__content { padding: 14px; }
   .song-preview-panel__actions { grid-template-columns: minmax(0, 1fr); }
   .song-preview-panel__actions a,
