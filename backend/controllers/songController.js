@@ -245,7 +245,7 @@ async function listPublicSongs(req, res, next) {
             include: [{ model: UserProfile, as: 'profile', attributes: ['avatarUrl', 'displayName'], required: false }],
         }];
         if (req.query.includeRhythm === 'true' || req.query.rhythm === 'true' || difficulty) include.push({
-            model: RhythmBeatmap, as: 'rhythmBeatmaps', attributes: ['difficulty', 'status', 'notes'],
+            model: RhythmBeatmap, as: 'rhythmBeatmaps', attributes: ['difficulty', 'status', 'notes', 'isOriginalPace'],
             required: false, separate: true, where: { status: 'PUBLISHED' },
         });
         const { count, rows } = await Song.findAndCountAll({
@@ -380,6 +380,7 @@ function withPublicCreator(song, bookmarkedIds = new Set(), reportedIds = new Se
     if (value.rhythmBeatmaps) {
         value.rhythmDifficulties = value.rhythmBeatmaps.map((beatmap) => ({
             difficulty: beatmap.difficulty,
+            isOriginalPace: Boolean(beatmap.isOriginalPace),
             noteCount: Array.isArray(beatmap.notes) ? beatmap.notes.length : 0,
             status: beatmap.status,
         }));

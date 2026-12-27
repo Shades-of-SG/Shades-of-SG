@@ -122,4 +122,63 @@ describe('RhythmHub', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('Rhythm games unavailable')
     expect(screen.getByRole('alert')).not.toHaveTextContent('database details')
   })
+
+  it('marks only the original-pace difficulty with the Original pace badge and accessible name', async () => {
+    getPublishedSongs.mockResolvedValueOnce([
+      {
+        artist: 'Touhou, Cristina Vee',
+        audioUrl: '/bad-apple.mp3',
+        coverImageUrl: '',
+        durationSecs: 220,
+        id: 'song-bad-apple',
+        languages: ['English'],
+        publishedDate: '2026-06-02',
+        rhythmDifficulties: [
+          { difficulty: 'EASY', isOriginalPace: false, noteCount: 340, status: 'PUBLISHED' },
+          { difficulty: 'MEDIUM', isOriginalPace: false, noteCount: 480, status: 'PUBLISHED' },
+          { difficulty: 'HARD', isOriginalPace: true, noteCount: 668, status: 'PUBLISHED' },
+        ],
+        theme: 'Anime',
+        title: 'Bad Apple',
+      },
+      {
+        artist: 'Zedd',
+        audioUrl: '/clarity.mp3',
+        coverImageUrl: '',
+        durationSecs: 276,
+        id: 'song-clarity',
+        languages: ['English'],
+        publishedDate: '2026-06-01',
+        rhythmDifficulties: [
+          { difficulty: 'EASY', noteCount: 357, published: { isOriginalPace: false, noteCount: 357 }, status: 'PUBLISHED' },
+          { difficulty: 'MEDIUM', noteCount: 573, published: { isOriginalPace: true, noteCount: 573 }, status: 'PUBLISHED' },
+          { difficulty: 'HARD', noteCount: 1224, published: { isOriginalPace: false, noteCount: 1224 }, status: 'PUBLISHED' },
+        ],
+        theme: 'Electronic',
+        title: 'Clarity',
+      },
+    ])
+
+    renderHub()
+
+    const badApple = await screen.findByRole('article', { name: 'Bad Apple' })
+    const badAppleEasy = within(badApple).getByRole('link', { name: 'Play Bad Apple on Easy difficulty' })
+    const badAppleMedium = within(badApple).getByRole('link', { name: 'Play Bad Apple on Medium difficulty' })
+    const badAppleHard = within(badApple).getByRole('link', { name: 'Play Bad Apple on Hard difficulty, Original pace' })
+    expect(badAppleEasy).not.toHaveClass('is-original-pace')
+    expect(badAppleMedium).not.toHaveClass('is-original-pace')
+    expect(badAppleHard).toHaveClass('is-original-pace')
+    expect(within(badApple).getAllByText('Original pace')).toHaveLength(1)
+    expect(within(badAppleHard).getByText('Original pace')).toBeInTheDocument()
+
+    const clarity = screen.getByRole('article', { name: 'Clarity' })
+    const clarityEasy = within(clarity).getByRole('link', { name: 'Play Clarity on Easy difficulty' })
+    const clarityMedium = within(clarity).getByRole('link', { name: 'Play Clarity on Medium difficulty, Original pace' })
+    const clarityHard = within(clarity).getByRole('link', { name: 'Play Clarity on Hard difficulty' })
+    expect(clarityEasy).not.toHaveClass('is-original-pace')
+    expect(clarityMedium).toHaveClass('is-original-pace')
+    expect(clarityHard).not.toHaveClass('is-original-pace')
+    expect(within(clarity).getAllByText('Original pace')).toHaveLength(1)
+    expect(within(clarityMedium).getByText('Original pace')).toBeInTheDocument()
+  })
 })

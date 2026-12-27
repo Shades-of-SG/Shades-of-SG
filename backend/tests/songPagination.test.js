@@ -28,10 +28,18 @@ beforeAll(async () => {
         title: `Paged Song ${String(index + 1).padStart(2, '0')}`,
     })));
     await songs[0].update({ audioUrl: 'https://example.com/rhythm.mp3', durationSecs: 30 });
-    await RhythmBeatmap.create({
-        difficulty: 'EASY', durationMs: 30000, generationSource: 'MANUAL', notes: [{ lane: 1, timeMs: 1000 }],
-        publishedAt: new Date(), songId: songs[0].id, status: 'PUBLISHED', version: 1,
-    });
+    await Promise.all([
+        RhythmBeatmap.create({
+            difficulty: 'EASY', durationMs: 30000, generationSource: 'AUDIO', isOriginalPace: true,
+            notes: [{ lane: 1, timeMs: 1000 }], publishedAt: new Date(), songId: songs[0].id,
+            status: 'PUBLISHED', version: 1,
+        }),
+        RhythmBeatmap.create({
+            difficulty: 'MEDIUM', durationMs: 30000, generationSource: 'AUDIO', isOriginalPace: false,
+            notes: [{ lane: 0, timeMs: 1000 }, { lane: 2, timeMs: 1500 }], publishedAt: new Date(),
+            songId: songs[0].id, status: 'PUBLISHED', version: 1,
+        }),
+    ]);
     await GameScore.create({ accuracy: 90, difficulty: 'EASY', score: 1000, songId: songs[0].id, userId: creator.id });
 });
 
@@ -83,9 +91,11 @@ test('rhythm and played-status filters return eligible songs with beatmap summar
     const rhythm = await request(app).get('/api/songs?rhythm=true&page=1&limit=10');
     expect(rhythm.status).toBe(200);
     expect(rhythm.body.pagination.totalItems).toBe(1);
-    expect(rhythm.body.items[0].rhythmDifficulties).toEqual([
-        expect.objectContaining({ difficulty: 'EASY', noteCount: 1, status: 'PUBLISHED' }),
-    ]);
+    expect(rhythm.body.items[0].rhythmDifficulties).toHaveLength(2);
+    expect(rhythm.body.items[0].rhythmDifficulties).toEqual(expect.arrayContaining([
+        expect.objectContaining({ difficulty: 'EASY', isOriginalPace: true, noteCount: 1, status: 'PUBLISHED' }),
+        expect.objectContaining({ difficulty: 'MEDIUM', isOriginalPace: false, noteCount: 2, status: 'PUBLISHED' }),
+    ]));
 
     const played = await request(app)
         .get('/api/songs?rhythm=true&playStatus=played&page=1&limit=10')

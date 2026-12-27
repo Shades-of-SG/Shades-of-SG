@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { Play, Search, SlidersHorizontal } from 'lucide-react'
+import { AudioLines, Play, Search, SlidersHorizontal } from 'lucide-react'
 import { Link } from 'react-router-dom'
 import EmptyState from '../components/EmptyState'
 import PageHeader from '../components/PageHeader'
@@ -266,16 +266,27 @@ export default function RhythmHub() {
               const noteLabel = Number.isFinite(Number(noteCount)) ? `${Number(noteCount)} notes` : 'Notes unavailable'
               const best = bestScoresByChart.get(`${song.id}:${beatmap.difficulty}`)
               const scoreLabel = progressReady ? (best ? `Best: ${formatScore(best.score)}` : 'Not played') : ''
+              const isOriginalPace = Boolean(beatmap.published?.isOriginalPace ?? beatmap.isOriginalPace)
               return <Link
-                aria-label={`Play ${song.title} on ${label} difficulty`}
-                className={`rhythm-difficulty-link is-${beatmap.difficulty.toLowerCase()}`}
+                aria-label={`Play ${song.title} on ${label} difficulty${isOriginalPace ? ', Original pace' : ''}`}
+                className={`rhythm-difficulty-link is-${beatmap.difficulty.toLowerCase()}${isOriginalPace ? ' is-original-pace' : ''}`}
                 key={beatmap.difficulty}
                 to={`/game/${song.id}?difficulty=${beatmap.difficulty}`}
               >
-                <span>{label}</span>
-                <small>{noteLabel}</small>
-                {scoreLabel ? <small className="rhythm-difficulty-progress">{scoreLabel}</small> : null}
-                <Play aria-hidden="true" size={16} />
+                <span className="rhythm-difficulty-main">
+                  <span className="rhythm-difficulty-copy">
+                    <span className="rhythm-difficulty-label">{label}</span>
+                    <small>{noteLabel}</small>
+                    {scoreLabel ? <small className="rhythm-difficulty-progress">{scoreLabel}</small> : null}
+                  </span>
+                  <Play aria-hidden="true" className="rhythm-difficulty-play" size={16} />
+                </span>
+                {isOriginalPace ? (
+                  <span className="rhythm-difficulty-original">
+                    <AudioLines aria-hidden="true" size={12} />
+                    <span>Original pace</span>
+                  </span>
+                ) : null}
               </Link>
             })}
           </div>
